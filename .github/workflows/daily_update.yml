@@ -1,0 +1,40 @@
+name: Daily S&P 500 Breadth & FRED Archive
+
+on:
+  schedule:
+    # UTC Mon-Fri 22:30 = Beijing/Singapore Tue-Sat 06:30 (After US Market Close)
+    - cron: '30 22 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-macro-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install minimal dependencies
+        run: |
+          pip install --upgrade pip
+          pip install pandas requests yahooquery
+
+      - name: Run S&P 500 breadth & FRED archiver
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: python auto_update_breadth.py
+
+      - name: Commit updated data back to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add macro_config.json sp500_tickers_cache.json fred_macro_archive.csv || true
+          git diff --staged --quiet || git commit -m "chore: auto-update S&P 500 breadth & FRED archive"
+          git push
