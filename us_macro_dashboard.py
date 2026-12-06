@@ -36,6 +36,7 @@ FRED_SERIES = {
     "T10YIE": "T10YIE",         # 10Y 盈亏平衡通胀 (%)
     "DFII10": "DFII10",         # 10Y TIPS 实际利率 (%)
     "VIXCLS": "VIXCLS",         # VIX 收盘价
+    "SP500": "SP500",           # S&P 500 官方收盘价（云端行情终极兜底）
 }
 
 DEFAULT_CONFIG = {
@@ -671,9 +672,12 @@ def load_config_with_meta() -> tuple[dict, str, str | None]:
     if env_proxy:
         cfg["proxy_enabled"] = True
         cfg["proxy_url"] = env_proxy
-    elif gh["enabled"]:
-        cfg["proxy_enabled"] = False
-        cfg["proxy_url"] = ""
+    else:
+        # 云端环境（Linux/Streamlit Cloud）若未显式配置 HTTP_PROXY，强制关闭本地回环代理防止全站断流
+        raw_px = str(cfg.get("proxy_url", "")).lower()
+        if gh["enabled"] or os.name != "nt" or ("127.0.0.1" in raw_px) or ("localhost" in raw_px):
+            cfg["proxy_enabled"] = False
+            cfg["proxy_url"] = ""
 
     return cfg, mode, sync_err
 
@@ -853,86 +857,269 @@ def make_session(proxies: dict | None) -> requests.Session:
 
 
 # =========================================================
-# 4. 全自动实时数据抓取层（无 st UI 闭包）
+# 4. 全自动实时数据抓取层（多通道云端防断流架构，无 st UI 闭包）
 # =========================================================
+def _make_browser_session(proxies: dict | None) -> requests.Session:
+    s = requests.Session()
+    s.headers.update(
+        {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/128.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json,text/plain,*/*",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+    )
+    if proxies:
+        s.proxies.update(proxies)
+    return s
+
+
+def _fetch_yahoo_v8_chart_single(session: requests.Session, sym: str) -> tuple[dict | None, pd.DataFrame | None]:
+    """直连 Yahoo v8 Chart 接口（免 crumb 校验，一次拉取实时价 + 6 个月日线，云端极稳）"""
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = f"https://{host}/v8/finance/chart/{sym}"
+        try:
+            r = session.get(url, params={"range": "6mo", "interval": "1d"}, timeout=12)
+            if r.status_code != 200:
+                continue
+            payload = r.json()
+            results = (payload.get("chart") or {}).get("result") or []
+            if not results:
+                continue
+            res0 = results[0]
+            meta = res0.get("meta") or {}
+            timestamps = res0.get("timestamp") or []
+            quote0 = ((res0.get("indicators") or {}).get("quote") or [{}])[0]
+            closes = quote0.get("close") or []
+
+            hist_rows = []
+            for ts, c in zip(timestamps, closes):
+                if ts is not None and c is not None:
+                    val = float(c)
+                    if sym == "^TNX" and val > 20:
+                        val = val / 10.0
+                    hist_rows.append({"date": datetime.fromtimestamp(ts, tz=timezone.utc).replace(tzinfo=None), "close": val})
+
+            hist_df = pd.DataFrame(hist_rows) if hist_rows else None
+            if hist_df is not None and not hist_df.empty:
+                hist_df = hist_df.sort_values("date").drop_duplicates(subset=["date"]).reset_index(drop=True)
+
+            px = meta.get("regularMarketPrice")
+            if px is not None:
+                px = float(px)
+                if sym == "^TNX" and px > 20:
+                    px = px / 10.0
+            elif hist_df is not None and not hist_df.empty:
+                px = float(hist_df["close"].iloc[-1])
+
+            if px is None:
+                continue
+
+            chg_pct = 0.0
+            prev_close = meta.get("previousClose")
+            if prev_close is not None and float(prev_close) > 0:
+                prev_val = float(prev_close)
+                if sym == "^TNX" and prev_val > 20:
+                    prev_val = prev_val / 10.0
+                chg_pct = (px / prev_val - 1.0) * 100.0
+            elif hist_df is not None and len(hist_df) >= 2:
+                last_c = float(hist_df["close"].iloc[-1])
+                prev_c = float(hist_df["close"].iloc[-2]) if abs(px - last_c) < 1e-4 else last_c
+                if prev_c > 0:
+                    chg_pct = (px / prev_c - 1.0) * 100.0
+
+            return {"price": px, "change_pct": chg_pct, "source": "yahoo_v8"}, hist_df
+        except Exception:
+            continue
+    return None, None
+
+
+def _fetch_stooq_single(session: requests.Session, sym: str) -> tuple[dict | None, pd.DataFrame | None]:
+    """Stooq 官方免费日线 CSV 兜底（不封云端 IP，支持 ^GSPC / RSP / SPY / DBMF）"""
+    stooq_map = {
+        "^GSPC": "^spx",
+        "RSP": "rsp.us",
+        "SPY": "spy.us",
+        "DBMF": "dbmf.us",
+    }
+    stooq_sym = stooq_map.get(sym)
+    if not stooq_sym:
+        return None, None
+    try:
+        r = session.get("https://stooq.com/q/d/l/", params={"s": stooq_sym, "i": "d"}, timeout=12)
+        if r.status_code != 200 or "Date,Open" not in r.text:
+            return None, None
+        import io as _io
+        df = pd.read_csv(_io.StringIO(r.text))
+        if df.empty or "Date" not in df.columns or "Close" not in df.columns:
+            return None, None
+        df["date"] = pd.to_datetime(df["Date"], errors="coerce")
+        df["close"] = pd.to_numeric(df["Close"], errors="coerce")
+        df = df[["date", "close"]].dropna().sort_values("date")
+        cutoff = datetime.now() - timedelta(days=190)
+        df = df[df["date"] >= cutoff].reset_index(drop=True)
+        if df.empty:
+            return None, None
+        px = float(df["close"].iloc[-1])
+        prev = float(df["close"].iloc[-2]) if len(df) >= 2 else px
+        chg_pct = ((px / prev - 1.0) * 100.0) if prev > 0 else 0.0
+        return {"price": px, "change_pct": chg_pct, "source": "stooq"}, df
+    except Exception:
+        return None, None
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
+    """三层行情引擎：Yahoo v8 Chart (免crumb) -> yahooquery -> Stooq CSV"""
     symbols = ["^GSPC", "^TNX", "RSP", "SPY", "DBMF", "^VIX"]
     proxies = get_proxies(proxy_enabled, proxy_url)
+    session = _make_browser_session(proxies)
     quotes = {}
     history_map = {}
     errors = []
 
-    try:
-        tq_kwargs = {"timeout": 15}
-        if proxies:
-            tq_kwargs["proxies"] = proxies
-        tq = Ticker(symbols, **tq_kwargs)
-        price_data = tq.price
-        if isinstance(price_data, dict):
-            for sym in symbols:
-                info = price_data.get(sym)
-                if isinstance(info, dict) and info.get("regularMarketPrice") is not None:
-                    px = float(info["regularMarketPrice"])
-                    if sym == "^TNX" and px > 20:
-                        px = px / 10.0
-                    chg_pct = info.get("regularMarketChangePercent")
-                    quotes[sym] = {
-                        "price": px,
-                        "change_pct": float(chg_pct) * 100 if chg_pct is not None else 0.0,
-                    }
-        else:
-            errors.append(f"Yahoo 实时报价返回异常: {str(price_data)[:120]}")
+    # 第 1 层：直连 Yahoo v8 Chart（在 Streamlit Cloud 上最稳）
+    for sym in symbols:
+        q, h = _fetch_yahoo_v8_chart_single(session, sym)
+        if q is not None:
+            quotes[sym] = q
+        if h is not None and not h.empty:
+            history_map[sym] = h
 
-        hist = tq.history(period="6mo", interval="1d")
-        if isinstance(hist, pd.DataFrame) and not hist.empty:
-            hist = hist.reset_index()
-            if "date" in hist.columns:
-                hist["date"] = pd.to_datetime(hist["date"], utc=True).dt.tz_localize(None)
-            for sym in symbols:
-                sub = hist[hist["symbol"] == sym].sort_values("date")
-                if not sub.empty and "close" in sub.columns:
-                    history_map[sym] = sub[["date", "close"]].dropna()
-    except Exception as e:
-        errors.append(f"YahooQuery 抓取失败: {e}")
+    # 第 2 层：对未拿到的标的，回退 yahooquery
+    missing_syms = [s for s in symbols if s not in quotes or s not in history_map]
+    if missing_syms:
+        try:
+            tq_kwargs = {"timeout": 15}
+            if proxies:
+                tq_kwargs["proxies"] = proxies
+            tq = Ticker(missing_syms, **tq_kwargs)
+            price_data = tq.price
+            if isinstance(price_data, dict):
+                for sym in missing_syms:
+                    if sym in quotes:
+                        continue
+                    info = price_data.get(sym)
+                    if isinstance(info, dict) and info.get("regularMarketPrice") is not None:
+                        px = float(info["regularMarketPrice"])
+                        if sym == "^TNX" and px > 20:
+                            px = px / 10.0
+                        chg_pct = info.get("regularMarketChangePercent")
+                        quotes[sym] = {
+                            "price": px,
+                            "change_pct": float(chg_pct) * 100 if chg_pct is not None else 0.0,
+                            "source": "yahooquery",
+                        }
+            hist = tq.history(period="6mo", interval="1d")
+            if isinstance(hist, pd.DataFrame) and not hist.empty:
+                hist = hist.reset_index()
+                if "date" in hist.columns:
+                    hist["date"] = pd.to_datetime(hist["date"], utc=True, errors="coerce").dt.tz_localize(None)
+                for sym in missing_syms:
+                    if sym in history_map:
+                        continue
+                    sub = hist[hist["symbol"] == sym].sort_values("date")
+                    if not sub.empty and "close" in sub.columns:
+                        clean_sub = sub[["date", "close"]].dropna()
+                        if not clean_sub.empty:
+                            history_map[sym] = clean_sub
+                            if sym not in quotes:
+                                px = float(clean_sub["close"].iloc[-1])
+                                if sym == "^TNX" and px > 20:
+                                    px = px / 10.0
+                                prev = float(clean_sub["close"].iloc[-2]) if len(clean_sub) >= 2 else px
+                                quotes[sym] = {
+                                    "price": px,
+                                    "change_pct": ((px / prev - 1.0) * 100.0) if prev > 0 else 0.0,
+                                    "source": "yahooquery_hist",
+                                }
+        except Exception as e:
+            errors.append(f"YahooQuery 兜底异常: {e}")
+
+    # 第 3 层：仍缺失的标的，用 Stooq 免费日线 CSV 补齐
+    still_missing = [s for s in symbols if s not in quotes or s not in history_map]
+    for sym in still_missing:
+        q, h = _fetch_stooq_single(session, sym)
+        if q is not None and sym not in quotes:
+            quotes[sym] = q
+        if h is not None and not h.empty and sym not in history_map:
+            history_map[sym] = h
+
+    # 仅记录仍未拿到的非 FRED 兜底标的
+    final_missing = [s for s in symbols if s not in quotes and s not in ("^GSPC", "^TNX", "^VIX")]
+    if final_missing:
+        errors.append(f"部分 ETF 行情暂缺（{', '.join(final_missing)}），稍后刷新重试。")
 
     return {"quotes": quotes, "history": history_map, "errors": errors}
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_fred_and_archive(api_key: str, proxy_enabled: bool, proxy_url: str) -> dict:
-    if not api_key:
-        return {"df": pd.DataFrame(), "errors": ["未在 Secrets 中配置 FRED_API_KEY"]}
-
+    """三层 FRED 引擎：官方 JSON API -> 官方免 Key CSV (fredgraph.csv) -> 本地/仓库归档 CSV"""
     proxies = get_proxies(proxy_enabled, proxy_url)
-    session = make_session(proxies)
+    session = _make_browser_session(proxies)
     series_frames = []
     errors = []
 
     start_date = (datetime.now() - timedelta(days=1300)).strftime("%Y-%m-%d")
 
     for col_name, series_id in FRED_SERIES.items():
-        url = "https://api.stlouisfed.org/fred/series/observations"
-        params = {
-            "series_id": series_id,
-            "api_key": api_key,
-            "file_type": "json",
-            "observation_start": start_date,
-        }
-        try:
-            resp = session.get(url, params=params, timeout=15)
-            resp.raise_for_status()
-            obs = resp.json().get("observations", [])
-            rows = []
-            for item in obs:
-                val = item.get("value")
-                if val is not None and val != ".":
-                    rows.append({"date": item["date"], col_name: float(val)})
-            if rows:
-                s_df = pd.DataFrame(rows).set_index("date")
-                series_frames.append(s_df)
-        except Exception as e:
-            errors.append(f"FRED {series_id} 失败: {e}")
+        s_df = None
+        last_err = None
+
+        # 第 1 层：有 Key 时优先走官方 JSON API
+        if api_key:
+            try:
+                resp = session.get(
+                    "https://api.stlouisfed.org/fred/series/observations",
+                    params={
+                        "series_id": series_id,
+                        "api_key": api_key,
+                        "file_type": "json",
+                        "observation_start": start_date,
+                    },
+                    timeout=15,
+                )
+                resp.raise_for_status()
+                obs = resp.json().get("observations", [])
+                rows = [
+                    {"date": item["date"], col_name: float(item["value"])}
+                    for item in obs
+                    if item.get("value") not in (None, ".")
+                ]
+                if rows:
+                    s_df = pd.DataFrame(rows).set_index("date")
+            except Exception as e:
+                last_err = str(e)
+
+        # 第 2 层：无 Key 或 API 失败时，自动降级至 FRED 官方免 Key CSV 接口
+        if s_df is None:
+            try:
+                import io as _io
+                csv_resp = session.get(
+                    "https://fred.stlouisfed.org/graph/fredgraph.csv",
+                    params={"id": series_id, "cosd": start_date},
+                    timeout=15,
+                )
+                csv_resp.raise_for_status()
+                raw_csv = pd.read_csv(_io.StringIO(csv_resp.text))
+                if not raw_csv.empty and len(raw_csv.columns) >= 2:
+                    date_col, val_col = raw_csv.columns[0], raw_csv.columns[1]
+                    raw_csv[col_name] = pd.to_numeric(raw_csv[val_col], errors="coerce")
+                    clean_csv = raw_csv[[date_col, col_name]].dropna()
+                    if not clean_csv.empty:
+                        s_df = clean_csv.rename(columns={date_col: "date"}).set_index("date")
+                        last_err = None
+            except Exception as e:
+                last_err = last_err or str(e)
+
+        if s_df is not None:
+            series_frames.append(s_df)
+        elif last_err:
+            errors.append(f"FRED {series_id} 失败: {last_err}")
 
     if series_frames:
         new_df = pd.concat(series_frames, axis=1)
@@ -941,6 +1128,7 @@ def fetch_fred_and_archive(api_key: str, proxy_enabled: bool, proxy_url: str) ->
     else:
         new_df = pd.DataFrame()
 
+    # 第 3 层：合并仓库/本地历史归档 CSV
     if FRED_ARCHIVE_CSV.exists():
         try:
             old_df = pd.read_csv(FRED_ARCHIVE_CSV, index_col=0, parse_dates=True)
@@ -1455,10 +1643,30 @@ vix_chg = quotes.get("^VIX", {}).get("change_pct", 0.0)
 dbmf_px = quotes.get("DBMF", {}).get("price")
 dbmf_chg = quotes.get("DBMF", {}).get("change_pct", 0.0)
 
-if tnx_yield is None and not fred_df.empty and "DGS10" in fred_df.columns:
-    s = fred_df["DGS10"].dropna()
-    if not s.empty:
-        tnx_yield = float(s.iloc[-1])
+# 防止单次云端抖动导致的空缓存污染（若某通道完全为空，清掉该缓存下次立刻重试）
+if not quotes:
+    fetch_yahoo_market_data.clear()
+if fred_df.empty:
+    fetch_fred_and_archive.clear()
+
+# 第 4 层终极兜底：若实时行情源暂不可用，自动回退至 FRED 官方日线收盘价，杜绝核心指标 N/A
+def _fred_price_and_chg(col: str) -> tuple[float | None, float]:
+    if fred_df.empty or col not in fred_df.columns:
+        return None, 0.0
+    s = fred_df[col].dropna()
+    if s.empty:
+        return None, 0.0
+    val = float(s.iloc[-1])
+    prev = float(s.iloc[-2]) if len(s) >= 2 else val
+    chg = ((val / prev - 1.0) * 100.0) if prev > 0 else 0.0
+    return val, chg
+
+if spx_px is None:
+    spx_px, spx_chg = _fred_price_and_chg("SP500")
+if tnx_yield is None:
+    tnx_yield, tnx_chg = _fred_price_and_chg("DGS10")
+if vix_live is None:
+    vix_live, vix_chg = _fred_price_and_chg("VIXCLS")
 
 fwd_pe = (spx_px / cfg["forward_eps"]) if (spx_px and cfg["forward_eps"] > 0) else None
 earnings_yield = (100.0 / fwd_pe) if fwd_pe else None
