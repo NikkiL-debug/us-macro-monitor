@@ -59,6 +59,7 @@ DEFAULT_CONFIG = {
     "breadth_sample_size": "基准初始化",
     "breadth_missing": "—",
     "poly_slug": "",
+    "fomc_poly_slug": "",
     "shutdown_deadline": "2026-12-11",
     "aaii_bullish": 42.7,
     "aaii_neutral": 22.6,
@@ -596,24 +597,37 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 }
 .layer-verdict { font-size: 1.02rem; font-weight: 700; line-height: 1.25; }
 .layer-count { font-size: 0.72rem; color: #94a3b8; margin-top: 3px; }
-.layer-items { margin-top: 9px; display: flex; flex-direction: column; gap: 5px; }
+.layer-items { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .layer-item {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 8px; font-size: 0.76rem; color: #e2e8f0;
+    display: flex; flex-direction: column; gap: 2px;
+    padding-top: 6px; border-top: 1px solid rgba(148, 163, 184, 0.08);
+    font-size: 0.78rem; color: #e2e8f0;
 }
-.layer-item .li-name { display: flex; align-items: center; gap: 6px; }
-.layer-item .li-val { font-weight: 700; color: #f8fafc; white-space: nowrap; }
-.layer-item .li-note { color: #94a3b8; font-size: 0.70rem; font-weight: 500; }
+.layer-item:first-child { padding-top: 0; border-top: none; }
+.layer-item .li-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.layer-item .li-name {
+    display: flex; align-items: center; gap: 7px;
+    white-space: nowrap; flex-shrink: 0; font-weight: 600; color: #e2e8f0;
+}
+.layer-item .li-val {
+    font-weight: 700; color: #f8fafc; white-space: nowrap; flex-shrink: 0;
+}
+.layer-item .li-note {
+    color: #94a3b8; font-size: 0.70rem; font-weight: 400;
+    padding-left: 15px; line-height: 1.35;
+}
 
 .event-strip {
-    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
     background: linear-gradient(90deg, rgba(245, 158, 11, 0.10) 0%, rgba(15, 23, 42, 0.75) 100%);
     border: 1px solid rgba(245, 158, 11, 0.26);
     border-left: 3px solid #f59e0b;
     border-radius: 10px;
-    padding: 10px 14px;
+    padding: 12px 16px;
     margin-bottom: 12px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
 }
 .event-strip .ev-tag {
     font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em;
@@ -700,18 +714,68 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .act-chip-green { border-color: rgba(16, 185, 129, 0.55); color: #6ee7b7; background: rgba(16, 185, 129, 0.14); }
 
 .event-cycle-grid {
-    display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; margin-bottom: 12px;
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 12px;
 }
+.fomc-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: nowrap;
+    background: linear-gradient(90deg, rgba(168, 85, 247, 0.10) 0%, rgba(15, 23, 42, 0.78) 100%);
+    border: 1px solid rgba(168, 85, 247, 0.28);
+    border-left: 3px solid #a855f7;
+    border-radius: 10px;
+    padding: 12px 16px;
+    height: 100%;
+}
+.fomc-strip .fm-tag {
+    font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em;
+    background: rgba(168, 85, 247, 0.22); color: #d8b4fe;
+    padding: 1px 7px; border-radius: 4px;
+}
+.cat-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: nowrap;
+    background: linear-gradient(90deg, rgba(59, 130, 246, 0.10) 0%, rgba(15, 23, 42, 0.78) 100%);
+    border: 1px solid rgba(59, 130, 246, 0.28);
+    border-left: 3px solid #3b82f6;
+    border-radius: 10px;
+    padding: 12px 16px;
+    height: 100%;
+}
+.cat-strip .ct-tag {
+    font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em;
+    background: rgba(59, 130, 246, 0.22); color: #93c5fd;
+    padding: 1px 7px; border-radius: 4px;
+}
+.mini-prob-row {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;
+}
+.mini-prob-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 0.71rem; padding: 2px 8px; border-radius: 6px;
+    background: rgba(6, 9, 19, 0.65); border: 1px solid rgba(148, 163, 184, 0.22);
+    color: #e2e8f0; white-space: nowrap;
+}
+.mini-prob-pill b { font-family: 'JetBrains Mono', Consolas, monospace; color: #f8fafc; }
+.mini-prob-pill.hot { border-color: rgba(168, 85, 247, 0.55); background: rgba(168, 85, 247, 0.16); }
+.mini-prob-pill.soon { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.14); color: #fcd34d; }
+.mini-prob-pill.urgent { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.15); color: #fca5a5; }
+.fomc-strip .ev-main, .cat-strip .ev-main, .cycle-strip .ev-main { font-size: 0.84rem; color: #e2e8f0; }
+.fomc-strip .ev-q, .cat-strip .ev-q, .cycle-strip .ev-q { font-size: 0.72rem; color: #94a3b8; }
+.fomc-strip .ev-num, .cat-strip .ev-num, .cycle-strip .ev-num { font-size: 1.35rem; font-weight: 800; line-height: 1; }
 @media (max-width: 1180px) { .event-cycle-grid { grid-template-columns: 1fr; } }
 .event-cycle-grid .event-strip { margin-bottom: 0; height: 100%; }
 .cycle-strip {
-    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: nowrap;
     background: linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(15, 23, 42, 0.78) 100%);
     border: 1px solid rgba(148, 163, 184, 0.22);
     border-left: 3px solid var(--cyc-color, #38bdf8);
     border-radius: 10px;
-    padding: 10px 14px;
+    padding: 12px 16px;
     height: 100%;
+}
+.strip-body { flex: 1; min-width: 0; }
+.strip-metrics { display: flex; gap: 18px; align-items: center; flex-shrink: 0; }
+.strip-metric-box { text-align: right; white-space: nowrap; }
+@media (max-width: 680px) {
+    .event-strip, .cycle-strip, .fomc-strip, .cat-strip { flex-wrap: wrap; }
 }
 .cycle-strip .cy-tag {
     font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em;
@@ -1569,6 +1633,288 @@ def fetch_polymarket_shutdown(
         return {"events": [], "matched": None, "error": f"Polymarket API 请求失败: {e}"}
 
 
+# ---- 4.5 宏观事件日历（FOMC / CPI / 非农 / OPEX）与 Polymarket FOMC 利率概率 ----
+# 官方日程来源：federalreserve.gov（2026-11-12 修订版 2027 日程）与 bls.gov 官方发布表
+FOMC_SCHEDULE = [
+    ("2026-12-09", True),   # Dec 8-9, 2026 (含点阵图 SEP)
+    ("2027-01-27", False),
+    ("2027-03-17", True),
+    ("2027-04-28", False),
+    ("2027-06-09", True),
+    ("2027-07-28", False),
+    ("2027-09-15", True),
+    ("2027-10-27", False),
+    ("2027-11-17", True),
+    ("2028-01-26", False),
+]
+
+CPI_SCHEDULE = [
+    ("2026-12-10", "11月 CPI"),
+    ("2027-01-13", "12月 CPI"),
+    ("2027-02-11", "1月 CPI"),
+    ("2027-03-10", "2月 CPI"),
+    ("2027-04-13", "3月 CPI"),
+    ("2027-05-12", "4月 CPI"),
+    ("2027-06-10", "5月 CPI"),
+    ("2027-07-14", "6月 CPI"),
+    ("2027-08-11", "7月 CPI"),
+    ("2027-09-14", "8月 CPI"),
+    ("2027-10-14", "9月 CPI"),
+    ("2027-11-10", "10月 CPI"),
+    ("2027-12-10", "11月 CPI"),
+]
+
+NFP_SCHEDULE = [
+    ("2027-01-08", "12月 非农"),
+    ("2027-02-05", "1月 非农"),
+    ("2027-03-05", "2月 非农"),
+    ("2027-04-02", "3月 非农"),
+    ("2027-05-07", "4月 非农"),
+    ("2027-06-04", "5月 非农"),
+    ("2027-07-02", "6月 非农"),
+    ("2027-08-06", "7月 非农"),
+    ("2027-09-03", "8月 非农"),
+    ("2027-10-08", "9月 非农"),
+    ("2027-11-05", "10月 非农"),
+    ("2027-12-03", "11月 非农"),
+]
+
+_MONTH_NAMES_EN = {
+    1: "january", 2: "february", 3: "march", 4: "april", 5: "may", 6: "june",
+    7: "july", 8: "august", 9: "september", 10: "october", 11: "november", 12: "december",
+}
+
+
+def _third_friday(year: int, month: int) -> date:
+    first_day = date(year, month, 1)
+    # Friday is weekday 4
+    offset = (4 - first_day.weekday()) % 7
+    return date(year, month, 1 + offset + 14)
+
+
+def _next_opex(ref_date: date) -> dict:
+    y, m = ref_date.year, ref_date.month
+    d = _third_friday(y, m)
+    if d < ref_date:
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+        d = _third_friday(y, m)
+    is_quad = d.month in (3, 6, 9, 12)
+    return {
+        "kind": "OPEX",
+        "label": "四巫日 OPEX" if is_quad else "月度 OPEX",
+        "date": d,
+        "date_str": d.strftime("%Y-%m-%d"),
+        "days_left": (d - ref_date).days,
+        "time_note": "盘中/尾盘 Gamma 释放",
+        "is_quad": is_quad,
+    }
+
+
+def _next_from_schedule(schedule: list[tuple], ref_date: date, kind: str, time_note: str) -> dict | None:
+    for d_str, meta in schedule:
+        d = parse_iso_date(d_str)
+        if d is not None and d >= ref_date:
+            return {
+                "kind": kind,
+                "label": meta if isinstance(meta, str) else kind,
+                "date": d,
+                "date_str": d_str,
+                "days_left": (d - ref_date).days,
+                "time_note": time_note,
+                "has_sep": bool(meta) if isinstance(meta, bool) else False,
+            }
+    return None
+
+
+def get_upcoming_macro_events(ny_date: date) -> dict:
+    fomc = _next_from_schedule(FOMC_SCHEDULE, ny_date, "FOMC", "美东 14:00 决议")
+    cpi = _next_from_schedule(CPI_SCHEDULE, ny_date, "CPI", "美东 08:30 发布")
+    nfp = _next_from_schedule(NFP_SCHEDULE, ny_date, "非农 NFP", "美东 08:30 发布")
+    opex = _next_opex(ny_date)
+
+    catalysts = [c for c in (cpi, nfp, opex) if c is not None]
+    catalysts.sort(key=lambda x: x["days_left"])
+    nearest = catalysts[0] if catalysts else None
+    return {
+        "fomc": fomc,
+        "cpi": cpi,
+        "nfp": nfp,
+        "opex": opex,
+        "catalysts": catalysts,
+        "nearest": nearest,
+    }
+
+
+@st.cache_data(ttl=180, show_spinner=False)
+def fetch_polymarket_fomc(
+    slug: str, proxy_enabled: bool, proxy_url: str, target_fomc_date: str = ""
+) -> dict:
+    """拉取 Polymarket 下一次 FOMC 利率决议概率（免费平替 CME FedWatch）。"""
+    proxies = get_proxies(proxy_enabled, proxy_url)
+    session = make_session(proxies)
+    events_url = "https://gamma-api.polymarket.com/events"
+    search_url = "https://gamma-api.polymarket.com/public-search"
+
+    def _clean_slug(raw: str) -> str:
+        s = raw.strip()
+        if "/event/" in s:
+            s = s.split("/event/", 1)[1]
+        return s.split("?", 1)[0].split("#", 1)[0].strip("/")
+
+    def _is_fomc_event(ev: dict) -> bool:
+        blob = f"{ev.get('title', '')} {ev.get('slug', '')}".lower()
+        return ("fed" in blob or "fomc" in blob) and (
+            "decision" in blob or "rate" in blob or "bps" in blob or "cut" in blob
+        )
+
+    def _event_vol(ev: dict) -> float:
+        for k in ("volume24hr", "volume", "liquidity"):
+            v = ev.get(k)
+            if v is not None:
+                try:
+                    return float(v)
+                except Exception:
+                    pass
+        return 0.0
+
+    def _extract_yes_prob(m: dict) -> float | None:
+        outcomes = m.get("outcomes", [])
+        prices = m.get("outcomePrices", [])
+        if isinstance(outcomes, str):
+            try:
+                outcomes = json.loads(outcomes)
+            except Exception:
+                outcomes = []
+        if isinstance(prices, str):
+            try:
+                prices = json.loads(prices)
+            except Exception:
+                prices = []
+        if prices:
+            try:
+                yes_idx = 0
+                for idx, o in enumerate(outcomes):
+                    if str(o).strip().lower() == "yes":
+                        yes_idx = idx
+                        break
+                if yes_idx < len(prices):
+                    return float(prices[yes_idx]) * 100.0
+            except Exception:
+                pass
+        bid, ask = m.get("bestBid"), m.get("bestAsk")
+        if bid is not None and ask is not None:
+            try:
+                return ((float(bid) + float(ask)) / 2.0) * 100.0
+            except Exception:
+                pass
+        return None
+
+    def _short_rate_label(raw_q: str) -> str:
+        s = str(raw_q or "").strip()
+        low = s.lower()
+        if "no change" in low or "hold" in low or "unchanged" in low:
+            return "按兵不动"
+        m_bps = re.search(r"(\d+\+?)\s*bps", low)
+        if m_bps:
+            bps = m_bps.group(1)
+            if "decrease" in low or "cut" in low or "lower" in low:
+                return f"降息 {bps}bp"
+            if "increase" in low or "hike" in low or "raise" in low:
+                return f"加息 {bps}bp"
+        return s[:18]
+
+    try:
+        events = []
+        last_err = None
+        clean_slug = _clean_slug(slug)
+        target_dt = parse_iso_date(target_fomc_date) if target_fomc_date else None
+        target_mon = _MONTH_NAMES_EN.get(target_dt.month, "") if target_dt else ""
+
+        if clean_slug:
+            r = session.get(events_url, params={"slug": clean_slug}, timeout=15)
+            r.raise_for_status()
+            data = r.json()
+            events = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+        else:
+            queries = [f"Fed decision in {target_mon}" if target_mon else "Fed decision", "Fed interest rate"]
+            for q in queries:
+                try:
+                    r = session.get(search_url, params={"q": q}, timeout=15)
+                    r.raise_for_status()
+                    s_data = r.json()
+                    raw_evs = s_data.get("events", []) if isinstance(s_data, dict) else []
+                    cand = [
+                        ev for ev in raw_evs
+                        if isinstance(ev, dict)
+                        and not ev.get("closed", False)
+                        and ev.get("active", True)
+                        and _is_fomc_event(ev)
+                    ]
+                    if cand:
+                        events = cand
+                        break
+                except Exception as e:
+                    last_err = str(e)
+
+            if not events:
+                try:
+                    r = session.get(
+                        events_url,
+                        params={"active": "true", "closed": "false", "order": "volume24hr", "ascending": "false", "limit": 100},
+                        timeout=15,
+                    )
+                    r.raise_for_status()
+                    all_evs = r.json()
+                    if isinstance(all_evs, list):
+                        events = [ev for ev in all_evs if isinstance(ev, dict) and _is_fomc_event(ev)]
+                except Exception as e:
+                    last_err = last_err or str(e)
+
+        if not events:
+            return {"event": None, "outcomes": [], "error": f"Polymarket FOMC 抓取失败: {last_err}" if last_err else None}
+
+        # 优先匹配目标议息月份（例如 12 月会议优先匹配含 december 的事件），再按 24h 成交量排序
+        def _rank_ev(ev: dict):
+            blob = f"{ev.get('title', '')} {ev.get('slug', '')}".lower()
+            mon_hit = 1 if (target_mon and target_mon in blob) else 0
+            dec_hit = 1 if "decision" in blob else 0
+            return (mon_hit, dec_hit, _event_vol(ev))
+
+        events = sorted(events, key=_rank_ev, reverse=True)
+        chosen = events[0]
+        raw_markets = chosen.get("markets", []) or []
+        open_markets = [m for m in raw_markets if not m.get("closed", False)]
+        target_markets = open_markets if open_markets else raw_markets
+
+        outcomes = []
+        for m in target_markets:
+            prob = _extract_yes_prob(m)
+            if prob is not None:
+                raw_q = m.get("groupItemTitle") or m.get("question") or ""
+                outcomes.append(
+                    {
+                        "label": _short_rate_label(raw_q),
+                        "raw": raw_q,
+                        "prob": round(prob, 1),
+                    }
+                )
+        outcomes.sort(key=lambda x: x["prob"], reverse=True)
+        return {
+            "event": {
+                "title": chosen.get("title"),
+                "slug": chosen.get("slug"),
+                "volume": _event_vol(chosen),
+            },
+            "outcomes": outcomes[:4],
+            "error": None,
+        }
+    except Exception as e:
+        return {"event": None, "outcomes": [], "error": f"Polymarket FOMC 抓取失败: {e}"}
+
+
 # =========================================================
 # 5. 初始化时间、Secrets、权限状态与云端配置
 # =========================================================
@@ -1624,6 +1970,8 @@ due_items = [MANUAL_SOURCES[k]["title"] for k in ("aaii", "eps", "cta") if fresh
 dl_date = parse_iso_date(cfg.get("shutdown_deadline", ""))
 shutdown_days_left = (dl_date - now_ny.date()).days if dl_date else None
 shutdown_expired = (shutdown_days_left is not None and shutdown_days_left < 0)
+macro_events = get_upcoming_macro_events(now_ny.date())
+next_fomc = macro_events['fomc']
 
 # =========================================================
 # 6. 权限路由：访客彻底隐藏侧边栏 | 仅管理员登录后渲染左侧控制台
@@ -1902,21 +2250,30 @@ else:
                 except Exception as exc:
                     st.error(f"广度自算失败：{exc}")
 
-        with st.expander("🏛️ 停摆合约与截止日", expanded=shutdown_expired):
+        with st.expander("🏛️ 事件合约设置（停摆 / FOMC）", expanded=shutdown_expired):
             st.markdown(
-                '<div class="src-links"><a href="https://polymarket.com/predictions/us-government-shutdown" target="_blank">🔗 查看 Polymarket 停摆合约</a></div>',
+                '<div class="src-links">'
+                '<a href="https://polymarket.com/predictions/us-government-shutdown" target="_blank">🔗 停摆合约</a>'
+                ' &nbsp;|&nbsp; '
+                '<a href="https://polymarket.com/predictions/fed-interest-rates" target="_blank">🔗 FOMC 利率合约</a>'
+                '</div>',
                 unsafe_allow_html=True,
             )
             with st.form("form_poly"):
-                in_slug = st.text_input("Event Slug（留空自动匹配最热合约）", value=cfg["poly_slug"])
+                in_slug = st.text_input("停摆 Event Slug（留空自动匹配）", value=cfg["poly_slug"])
                 in_dl = st.text_input("拨款截止日 (YYYY-MM-DD)", value=cfg["shutdown_deadline"])
-                if st.form_submit_button("☁️ 保存停摆设置", width="stretch"):
+                in_fomc_slug = st.text_input(
+                    "FOMC 利率 Event Slug（留空自动匹配当月会议）",
+                    value=cfg.get("fomc_poly_slug", ""),
+                )
+                if st.form_submit_button("☁️ 保存事件合约设置", width="stretch"):
                     ok, msg = save_config_updates(
                         {
                             "poly_slug": in_slug.strip(),
                             "shutdown_deadline": in_dl.strip(),
+                            "fomc_poly_slug": in_fomc_slug.strip(),
                         },
-                        commit_msg=f"Update shutdown settings ({today_bj_str})",
+                        commit_msg=f"Update event contract settings ({today_bj_str})",
                     )
                     if ok:
                         st.cache_data.clear()
@@ -2142,9 +2499,15 @@ with st.spinner("正在连接 Yahoo Finance、FRED 信用数据库与 Polymarket
             st.session_state["_last_fred"] = fred_res
             st.session_state["_fred_ok_ts"] = time.time()
 
-    # --- Polymarket（按截止日就近匹配子市场）---
+    # --- Polymarket（停摆 + 下次 FOMC 利率定价）---
     poly_res = fetch_polymarket_shutdown(
         cfg["poly_slug"], proxy_enabled, proxy_url, cfg.get("shutdown_deadline", "")
+    )
+    fomc_poly_res = fetch_polymarket_fomc(
+        cfg.get("fomc_poly_slug", ""),
+        proxy_enabled,
+        proxy_url,
+        next_fomc["date_str"] if next_fomc else "",
     )
 
 quotes = mkt["quotes"]
@@ -2716,6 +3079,11 @@ if n_unknown >= 2:
     _act_cautions.append(f"{n_unknown} 项指标缺失")
 if spx_stale:
     _act_cautions.append(f"SPX 滞后 {spx_lag} 个交易日（{_src_label(spx_src, spx_asof)}）")
+if next_fomc and 0 <= next_fomc["days_left"] <= 2:
+    _act_cautions.append(f"距 FOMC 利率决议仅 {next_fomc['days_left']} 天（美东 14:00），警惕利率与成长股大幅波动")
+_near_cat = macro_events.get("nearest")
+if _near_cat and _near_cat["kind"] in ("CPI", "非农 NFP") and 0 <= _near_cat["days_left"] <= 1:
+    _act_cautions.append(f"距 {_near_cat['label']} 发布仅 {_near_cat['days_left']} 天（美东 08:30），短线网格注意避开数据跳空")
 if shutdown_days_left is not None and 0 <= shutdown_days_left <= 3:
     _act_cautions.append(f"距停摆截止仅 {shutdown_days_left} 天，慎开高杠杆短线期权")
 if _act_cautions:
@@ -2886,7 +3254,7 @@ if is_admin and due_items:
         f"🔔 **管理员待更新提醒**：**{'、'.join(due_items)}** 已过本周发布窗口，请点击左侧栏对应直达链接抄入最新数字并同步云端。"
     )
 
-all_errs = mkt["errors"] + fred_res["errors"] + ([poly_res["error"]] if poly_res.get("error") else [])
+all_errs = mkt["errors"] + fred_res["errors"] + ([poly_res["error"]] if poly_res.get("error") else []) + ([fomc_poly_res["error"]] if fomc_poly_res.get("error") else [])
 if all_errs:
     with st.expander(f"⚠️ 部分数据接口提示 ({len(all_errs)})", expanded=False):
         for err in all_errs:
@@ -2935,8 +3303,11 @@ def _layer_card(key: str) -> str:
     for it in lay["items"]:
         rows.append(
             f'<div class="layer-item">'
+            f'<div class="li-top">'
             f'<span class="li-name"><span class="led led-{it["level"]}"></span>{it["name"]}</span>'
-            f'<span class="li-val">{it["value"]} <span class="li-note">{it["note"]}</span></span>'
+            f'<span class="li-val mono">{it["value"]}</span>'
+            f'</div>'
+            f'<div class="li-note">{it["note"]}</div>'
             f'</div>'
         )
     return (
@@ -2955,7 +3326,51 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ---- 事件条 + 2s10s 宏观周期背景（双栏独立，均不参与三层投票）----
+# ---- 2×2 宏观事件与周期雷达（均不参与三层投票，专管短线催化与宏观周期背景）----
+# 1) FOMC 倒计时 + Polymarket 利率概率
+_fomc_days_txt = f"{next_fomc['days_left']}" if next_fomc else "—"
+_fomc_date_txt = next_fomc["date_str"] if next_fomc else "待更新"
+_fomc_sep_tag = " · 含点阵图 SEP" if (next_fomc and next_fomc.get("has_sep")) else ""
+_fomc_outcomes = fomc_poly_res.get("outcomes") or []
+_fomc_ev = fomc_poly_res.get("event")
+if _fomc_outcomes:
+    _fomc_pills = "".join(
+        f'<span class="mini-prob-pill {"hot" if idx == 0 else ""}">'
+        f'{o["label"]} <b>{o["prob"]:.0f}%</b></span>'
+        for idx, o in enumerate(_fomc_outcomes[:3])
+    )
+    _fomc_top_prob = f'{_fomc_outcomes[0]["prob"]:.0f}%'
+    _fomc_top_lbl = _fomc_outcomes[0]["label"]
+    _fomc_sub = f'<div class="mini-prob-row">{_fomc_pills}</div>'
+else:
+    _fomc_top_prob = "灰"
+    _fomc_top_lbl = "盘口未匹配"
+    _fomc_sub = '<div class="ev-q" style="margin-top:3px;">暂未匹配到 Polymarket 议息盘口（可在管理栏手动指定 Slug）</div>'
+
+_fomc_day_col = "#ef4444" if (next_fomc and next_fomc["days_left"] <= 2) else ("#fbbf24" if (next_fomc and next_fomc["days_left"] <= 7) else "#d8b4fe")
+
+# 2) CPI / 非农 / OPEX 下一事件倒计时
+_cats = macro_events.get("catalysts") or []
+_near = macro_events.get("nearest")
+if _near:
+    _near_days = f"{_near['days_left']}"
+    _near_title = f'{_near["label"]} · {_near["date_str"][5:10]}（{_near["time_note"]}）'
+    _near_col = "#ef4444" if _near["days_left"] <= 1 else ("#fbbf24" if _near["days_left"] <= 3 else "#60a5fa")
+else:
+    _near_days = "—"
+    _near_title = "日历待更新"
+    _near_col = "#94a3b8"
+
+_cat_pills = []
+for c in _cats:
+    _p_cls = "urgent" if c["days_left"] <= 1 else ("soon" if c["days_left"] <= 3 else "")
+    _cat_pills.append(
+        f'<span class="mini-prob-pill {_p_cls}">'
+        f'{c["label"]} <b>{c["date_str"][5:10]}</b> ({c["days_left"]}d)</span>'
+    )
+_cat_pills_html = f'<div class="mini-prob-row">{"".join(_cat_pills)}</div>'
+
+# 3) 联邦政府停摆
 _days_txt = f"{shutdown_days_left}" if shutdown_days_left is not None else "N/A"
 if shutdown_days_left is not None and shutdown_days_left < 0:
     _days_txt = "已过"
@@ -2969,6 +3384,7 @@ if poly_matched and poly_matched.get("question"):
 else:
     _poly_q = "未匹配到与设定截止日相符的合约，概率置灰（不再默认当低风险）"
 
+# 4) 2s10s 收益率曲线
 _cyc_col = LEVEL_HEX.get(curve_state["level"], "#64748b")
 _cyc_val = _fmt(curve_2s10s, "%", 2, sign=True)
 _cyc_d20 = f"Δ20d {curve_d20_bp:+.0f}bp" if curve_d20_bp is not None else ""
@@ -2976,28 +3392,56 @@ _cyc_sub = curve_state["detail"] + (f" · {_cyc_d20}" if _cyc_d20 else "")
 
 st.markdown(
     f'<div class="event-cycle-grid">'
-    f'<div class="event-strip">'
-    f'<div>'
-    f'<span class="ev-tag">事件条 · 不参与分层判定</span>'
-    f'<div class="ev-main" style="margin-top:5px;">联邦政府停摆 · 截止 {cfg["shutdown_deadline"]}（按美东日历）</div>'
-    f'<div class="ev-q">{_poly_q}</div>'
+    # Card 1: FOMC + Polymarket Rate Odds
+    f'<div class="fomc-strip">'
+    f'<div class="strip-body">'
+    f'<span class="fm-tag">利率决议 · Polymarket 定价</span>'
+    f'<div class="ev-main" style="margin-top:5px;"><b>下次 FOMC</b> · {_fomc_date_txt}{_fomc_sep_tag}</div>'
+    f'{_fomc_sub}'
     f'</div>'
-    f'<div style="display:flex;gap:18px;align-items:center;">'
-    f'<div style="text-align:right;"><div class="ev-num" style="color:{LEVEL_HEX[level_shut]};">{_prob_txt}</div>'
+    f'<div class="strip-metrics">'
+    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:#d8b4fe;">{_fomc_top_prob}</div>'
+    f'<div class="ev-q">{_fomc_top_lbl}</div></div>'
+    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{_fomc_day_col};">{_fomc_days_txt}</div>'
+    f'<div class="ev-q">距决议天数</div></div>'
+    f'</div></div>'
+
+    # Card 2: CPI / NFP / OPEX Next Catalyst
+    f'<div class="cat-strip">'
+    f'<div class="strip-body">'
+    f'<span class="ct-tag">宏观催化日历 · 按美东日历</span>'
+    f'<div class="ev-main" style="margin-top:5px;"><b>下一催化</b> · {_near_title}</div>'
+    f'{_cat_pills_html}'
+    f'</div>'
+    f'<div class="strip-metrics">'
+    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{_near_col};">{_near_days}</div>'
+    f'<div class="ev-q">距最近催化(天)</div></div>'
+    f'</div></div>'
+
+    # Card 3: Federal Shutdown
+    f'<div class="event-strip">'
+    f'<div class="strip-body">'
+    f'<span class="ev-tag">财政事件 · 不参与分层判定</span>'
+    f'<div class="ev-main" style="margin-top:5px;"><b>联邦政府停摆</b> · 截止 {cfg["shutdown_deadline"]}（美东）</div>'
+    f'<div class="ev-q" style="margin-top:2px;">{_poly_q}</div>'
+    f'</div>'
+    f'<div class="strip-metrics">'
+    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{LEVEL_HEX[level_shut]};">{_prob_txt}</div>'
     f'<div class="ev-q">YES 隐含概率</div></div>'
-    f'<div style="text-align:right;"><div class="ev-num" style="color:#f87171;">{_days_txt}</div>'
+    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:#f87171;">{_days_txt}</div>'
     f'<div class="ev-q">距截止天数</div></div>'
     f'</div></div>'
 
+    # Card 4: 2s10s Yield Curve
     f'<div class="cycle-strip" style="--cyc-color:{_cyc_col};">'
-    f'<div>'
+    f'<div class="strip-body">'
     f'<span class="cy-tag">宏观周期背景 · 2s10s 状态机（不投票）</span>'
-    f'<div class="ev-main" style="margin-top:5px;">2s10s 收益率曲线 · <b style="color:{_cyc_col};">{curve_state["stage"]}</b></div>'
-    f'<div class="ev-q">{_cyc_sub}</div>'
+    f'<div class="ev-main" style="margin-top:5px;"><b>2s10s 收益率曲线</b> · <b style="color:{_cyc_col};">{curve_state["stage"]}</b></div>'
+    f'<div class="ev-q" style="margin-top:2px;">{_cyc_sub}</div>'
     f'</div>'
-    f'<div style="text-align:right;">'
-    f'<div class="ev-num mono" style="color:{_cyc_col};">{_cyc_val}</div>'
-    f'<div class="ev-q">T10Y2Y · {_fmt_mmdd(curve_dt)}</div>'
+    f'<div class="strip-metrics">'
+    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{_cyc_col};">{_cyc_val}</div>'
+    f'<div class="ev-q">T10Y2Y · {_fmt_mmdd(curve_dt)}</div></div>'
     f'</div></div>'
     f'</div>',
     unsafe_allow_html=True,
@@ -3027,7 +3471,7 @@ _overview_rows = []
 for _k in ("stress", "valuation", "trend"):
     _lay = layers[_k]
     _overview_rows.append(
-        f'<div class="lm-row"><span style="width:52px;color:#94a3b8;">{LAYER_META[_k]["cn"][:4]}</span>'
+        f'<div class="lm-row"><span style="width:62px;white-space:nowrap;color:#94a3b8;">{LAYER_META[_k]["cn"][:4]}</span>'
         f'<span class="lm-bar">{_mini_bar(_lay["cnt"])}</span>'
         f'<span style="width:56px;text-align:right;color:{LEVEL_HEX[_lay["level"]]};">'
         f'{LAYER_META[_k]["labels"][_lay["level"]]}</span></div>'
