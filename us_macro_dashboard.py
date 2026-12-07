@@ -573,7 +573,7 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .src-card a:hover { text-decoration: underline; }
 
 /* ============ v3 新增：unknown 灰灯 / 三层状态 / 事件条 / 缓冲表 ============ */
-.led-grey { background: #64748b; box-shadow: 0 0 8px rgba(100, 116, 139, 0.55); }
+.led-grey, .led-unknown { background: #64748b; box-shadow: 0 0 8px rgba(100, 116, 139, 0.55); }
 .pill-grey { background: rgba(100, 116, 139, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.45); }
 
 .layer-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; }
@@ -1873,6 +1873,7 @@ TH = {
     "hy_d20":      {"warn": 40.0,  "crit": 50.0,  "unit": "bps"},
     "ccc_oas":     {"warn": 1000.0, "crit": 1300.0, "unit": "bps"},
     "vix_ratio":   {"warn": 1.00,  "crit": 1.10,  "unit": "x"},
+    "curve_2s10s": {"warn": 0.25,  "crit": 0.00,  "unit": "%"},
     # 估值与赔率层
     "erp_pct":     {"warn": 35.0,  "crit": 20.0,  "unit": "分位"},
     "erp_buffer":  {"warn": 100.0, "crit": 40.0,  "unit": "bp"},
@@ -2241,6 +2242,7 @@ level_hy = pct_nudge(
 )
 level_ccc = pct_nudge(grade_high_bad(ccc_bps, "ccc_oas"), ccc_pct_rank)
 level_vix = grade_high_bad(vix_ratio, "vix_ratio")
+level_curve = grade_low_bad(curve_2s10s, "curve_2s10s")
 
 level_erp_pct = grade_low_bad(erp_pct, "erp_pct")
 level_erp_buf = grade_low_bad(erp_buffer_bp, "erp_buffer")
@@ -2310,6 +2312,16 @@ items_stress = [
         "level": level_vix,
         "value": _fmt(vix_ratio, "x", 2),
         "note": f"VIX {_fmt(vix_live, '', 1)} / VIX3M {_fmt(vix3m_px, '', 1)}",
+    },
+    {
+        "name": "2s10s 收益率曲线",
+        "level": level_curve,
+        "value": _fmt(curve_2s10s, "%", 2, sign=True),
+        "note": (
+            "倒挂预警" if (curve_2s10s is not None and curve_2s10s < 0)
+            else ("趋平观察" if (curve_2s10s is not None and curve_2s10s < TH["curve_2s10s"]["warn"])
+                  else ("正常陡化" if curve_2s10s is not None else "等待 FRED"))
+        ) + (f" · 日变 {curve_chg * 100:+.0f}bp" if curve_chg is not None else ""),
     },
 ]
 
@@ -2434,6 +2446,14 @@ if hy_d20 is not None:
         _tone(TH["hy_d20"]["crit"] - hy_d20, 30, 10),
         "快速走阔往往领先股市下跌 2–6 周",
     )
+if curve_2s10s is not None:
+    _c_buf_bp = curve_2s10s * 100.0
+    _add_row(
+        "2s10s 曲线倒挂线", f"{curve_2s10s:+.2f}%", "0.00%",
+        _c_buf_bp, f"{_c_buf_bp:+.0f} bp",
+        _tone(_c_buf_bp, 25, 0),
+        "跌破 0% 进入倒挂，是宏观周期与衰退预期的领先警示",
+    )
 _add_row(
     "$S5FI 进红区", f"{s5fi:.1f}%", f"{TH['s5fi']['crit']:.0f}%",
     s5fi - TH["s5fi"]["crit"], f"{s5fi - TH['s5fi']['crit']:+.1f} pp",
@@ -2478,7 +2498,7 @@ topbar_html = (
     f'<div class="term-sub">三层状态 · 信用压力 / 估值赔率 / 趋势资金 · 事件条独立</div></div>'
     f'</div>'
     f'<div class="term-clocks mono">'
-    f'<div class="clock-chip"><span>EST</span>{now_ny.strftime("%Y-%m-%d %H:%M")}</div>'
+    f'<div class="clock-chip"><span>{now_ny.tzname() or "NY"}</span>{now_ny.strftime("%Y-%m-%d %H:%M")}</div>'
     f'<div class="clock-chip"><span>BJ/SG</span>{now_bj.strftime("%Y-%m-%d %H:%M")}</div>'
     f'<div class="clock-chip"><span>FRED</span>{_fred_rows}D · {sync_chip}</div>'
     f'</div></div>'
@@ -2707,7 +2727,11 @@ row1_l, row1_r = st.columns([1.22, 1], gap="medium")
 with row1_l:
     with st.container(border=True):
         erp_pill_cls = pill_cls(sig_erp)
-        erp_pill_txt = "● 估值安全垫足" if sig_erp == "green" else ("● 溢价偏薄" if sig_erp == "yellow" else "● 负溢价高压")
+        erp_pill_txt = {
+            "green": "● 估值安全垫足",
+            "yellow": "● 溢价偏薄",
+            "red": "● 赔率极差 / 负溢价",
+        }.get(sig_erp, "● 数据不足")
         st.markdown(
             render_mod_head(
                 "01 / EQUITY RISK PREMIUM",
@@ -2719,7 +2743,7 @@ with row1_l:
             unsafe_allow_html=True,
         )
 
-        erp_color = "#10b981" if sig_erp == "green" else ("#f59e0b" if sig_erp == "yellow" else "#ef4444")
+        erp_color = LEVEL_HEX.get(sig_erp, "#64748b")
         st.markdown(
             f'<div class="mini-grid-3">'
             f'<div class="mini-box"><div class="mini-lbl">实时 ERP</div>'
@@ -2792,7 +2816,11 @@ with row1_l:
 with row1_r:
     with st.container(border=True):
         pe_due = is_admin and freshness["eps"]["is_due"]
-        pe_status_txt = "● EPS 待更新" if pe_due else ("● 估值偏贵" if sig_pe == "red" else ("● 中性偏高" if sig_pe == "yellow" else "● 估值合理"))
+        pe_status_txt = "● EPS 待更新" if pe_due else {
+            "green": "● 估值合理",
+            "yellow": "● 赔率偏薄",
+            "red": "● 赔率极差",
+        }.get(sig_pe, "● 数据不足")
         pe_status_cls = "pill-red" if pe_due else pill_cls(sig_pe)
         st.markdown(
             render_mod_head(
@@ -2823,7 +2851,7 @@ with row1_r:
         )
 
         if fwd_pe:
-            bar_color = "#ef4444" if fwd_pe > 22 else ("#f59e0b" if fwd_pe > cfg["pe_5y_avg"] else "#10b981")
+            bar_color = LEVEL_HEX.get(sig_pe, "#60a5fa")
             fig_pe = go.Figure(
                 go.Bar(
                     x=["当前实时 Fwd P/E", "5 年历史均值", "10 年历史均值"],
@@ -2886,7 +2914,11 @@ row2_l, row2_r = st.columns([1.22, 1], gap="medium")
 
 with row2_l:
     with st.container(border=True):
-        oas_pill_txt = "● 信用宽松" if sig_oas == "green" else ("● 温和警戒" if sig_oas == "yellow" else "● 信用紧缩预警")
+        oas_pill_txt = {
+            "green": "● 信用宽松",
+            "yellow": "● 温和警戒",
+            "red": "● 信用紧缩预警",
+        }.get(sig_oas, "● 数据不足")
         st.markdown(
             render_mod_head(
                 "02 / CREDIT SPREADS · AUTO FRED ARCHIVE",
@@ -2939,14 +2971,43 @@ with row2_l:
         else:
             st.warning("尚未获取到 FRED OAS 数据，请检查云端 Secrets 中的 `FRED_API_KEY`。")
 
-        if hy_bps is None:
+        _d20_note = f"，近 20 日变化 {hy_d20:+.0f} bps" if hy_d20 is not None else ""
+        _pct_note = f"（{_arch_label}分位 {hy_pct_rank:.0f}%）" if hy_pct_rank is not None else ""
+        if sig_oas == "unknown" or hy_bps is None:
             oas_sig_txt = "等待 FRED 信用利差数据加载。"
-        elif hy_bps < 350:
-            oas_sig_txt = f"当前 HY OAS 仅 {hy_bps:.0f} bps（远低于 450 bps 压力线），债券市场完全没有定价流动性危机或衰退；此时股市回调多属技术洗盘或获利了结，切忌误判为系统性崩盘。"
-        elif hy_bps < 450:
-            oas_sig_txt = f"当前 HY OAS 升至 {hy_bps:.0f} bps（警戒区间），需密切观察 CCC 尾部利差是否加速走阔，若继续突破 450 bps 应果断降低高贝塔仓位。"
+        elif sig_oas == "red":
+            if hy_bps >= TH["hy_oas"]["crit"]:
+                oas_sig_txt = (
+                    f"当前 HY OAS 已突破 {hy_bps:.0f} bps 高压区（压力线 {TH['hy_oas']['crit']:.0f} bps）{_d20_note}，"
+                    "企业再融资承压、信用违约预期升温；防守优先，网格降密度并回避高杠杆小盘股。"
+                )
+            else:
+                oas_sig_txt = (
+                    f"当前 HY OAS 水平虽为 {hy_bps:.0f} bps，但近 20 日快速走阔 {hy_d20:+.0f} bps"
+                    f"（已触及 +{TH['hy_d20']['crit']:.0f} bps 动量红线）{_pct_note}；"
+                    "信用利差加速恶化往往领先股市下跌 2–6 周，须立刻收紧风险预算。"
+                )
+        elif sig_oas == "yellow":
+            if hy_bps >= TH["hy_oas"]["warn"]:
+                oas_sig_txt = (
+                    f"当前 HY OAS 升至 {hy_bps:.0f} bps（警戒区间 {_pct_note}{_d20_note}），"
+                    f"需紧盯 CCC 尾部利差是否同步走阔，若继续突破 {TH['hy_oas']['crit']:.0f} bps 应果断降低高贝塔仓位。"
+                )
+            elif hy_d20 is not None and hy_d20 >= TH["hy_d20"]["warn"]:
+                oas_sig_txt = (
+                    f"当前 HY OAS 为 {hy_bps:.0f} bps，但近 20 日走阔 {hy_d20:+.0f} bps（接近 +{TH['hy_d20']['crit']:.0f} bps 动量警戒线），"
+                    "信用边际正在转紧，暂不宜激进加仓。"
+                )
+            else:
+                oas_sig_txt = (
+                    f"当前 HY OAS 为 {hy_bps:.0f} bps，绝对值虽未破 {TH['hy_oas']['warn']:.0f} bps，"
+                    f"但已处于{_arch_label} {hy_pct_rank:.0f}% 相对高位{_d20_note}，由绿降黄提醒留意边际变化。"
+                )
         else:
-            oas_sig_txt = f"当前 HY OAS 已突破 {hy_bps:.0f} bps 高压区，企业再融资明显承压、信用违约预期升温；这是真熊市/衰退的经典共振信号，防守优先，回避高杠杆小盘股。"
+            oas_sig_txt = (
+                f"当前 HY OAS 仅 {hy_bps:.0f} bps{_pct_note}{_d20_note}，远低于 {TH['hy_oas']['crit']:.0f} bps 压力线，"
+                "债券市场未定价流动性危机或衰退；此时股市回调多属技术洗盘，可维持底仓正常做 T。"
+            )
 
         st.markdown(
             render_trading_box(
@@ -3063,7 +3124,11 @@ row3_l, row3_r = st.columns(2, gap="medium")
 
 with row3_l:
     with st.container(border=True):
-        poly_pill_txt = "● 低风险" if sig_poly == "green" else ("● 博弈升温" if sig_poly == "yellow" else "● 高危定价")
+        poly_pill_txt = {
+            "green": "● 低风险",
+            "yellow": "● 博弈升温",
+            "red": "● 高危定价",
+        }.get(sig_poly, "● 未匹配 / 置灰")
         st.markdown(
             render_mod_head(
                 "04 / FISCAL & POLICY RISK · LIVE POLYMARKET",
@@ -3362,28 +3427,35 @@ with st.container(border=True):
         else:
             st.info("等待 S&P 500 现价以计算触发点位安全缓冲。")
 
-    # 判定严格只看「SPX 距触发位距离」（实时、可验证）
+    # 判定严格只看「SPX 现价与触发位的直接比较」（避免带符号百分比判断写反）
     _exp_bg = f"（背景：手填仓位分位 {cfg['cta_exposure_pct']:.0f}%，{cfg['cta_updated']} 更新，仅作拥挤度参考）"
+    _sell_lvl = float(cfg["cta_sell_lvl"])
+    _neut_lvl = float(cfg["cta_neutral_lvl"])
     if spx_px is None:
         cta_sig_txt = "等待 S&P 500 现价以判定 CTA 触发位距离。"
-    elif _dist_to_sell is not None and _dist_to_sell <= 0:
+    elif spx_px <= _sell_lvl:
+        _below_pct = (1.0 - spx_px / _sell_lvl) * 100.0
         cta_sig_txt = (
-            f"标普现价 {spx_px:,.0f} 已跌破减仓位 {float(cfg['cta_sell_lvl']):,.0f}"
-            f"（低于 {abs(_dist_to_sell):.2f}%），系统化趋势卖盘正处释放阶段；"
+            f"标普现价 {spx_px:,.0f} 已跌破减仓位 {_sell_lvl:,.0f}"
+            f"（低于 {_below_pct:.2f}%），系统化趋势卖盘正处释放阶段；"
             "切忌接飞刀，等抛压出清或波动率回落再动手。" + _exp_bg
         )
-    elif _dist_to_neutral is not None and _dist_to_neutral <= 0:
+    elif spx_px >= _neut_lvl:
+        _above_pct = (spx_px / _neut_lvl - 1.0) * 100.0
+        _buf_sell_pct = (spx_px / _sell_lvl - 1.0) * 100.0
         cta_sig_txt = (
-            f"标普已站上反转位 {float(cfg['cta_neutral_lvl']):,.0f}"
-            f"（高出 {abs(_dist_to_neutral):.2f}%），空头回补与追涨买盘可能共振；"
-            f"距减仓位还有 {_dist_to_sell:+.2f}%，下行触发线较远，属于顺势窗口。" + _exp_bg
+            f"标普现价 {spx_px:,.0f} 已站上反转位 {_neut_lvl:,.0f}"
+            f"（高出 {_above_pct:.2f}%），空头回补与追涨买盘可能共振；"
+            f"距离下方减仓位还有 {_buf_sell_pct:.2f}% 缓冲，属于顺势窗口。" + _exp_bg
         )
     else:
+        _to_neut_pct = (_neut_lvl / spx_px - 1.0) * 100.0
+        _to_sell_pct = (1.0 - _sell_lvl / spx_px) * 100.0
         cta_sig_txt = (
-            f"标普 {spx_px:,.0f} 正处于「上距反转位 {_dist_to_neutral:+.2f}% / "
-            f"下距减仓位 {_dist_to_sell:+.2f}%」的窄走廊："
-            "向上 1~2% 解锁回补，向下 3~4% 解锁机械卖盘，双向都不对称，"
-            "适合用期权表达而非加方向性仓位。" + _exp_bg
+            f"标普 {spx_px:,.0f} 正处于「上距反转位 +{_to_neut_pct:.2f}% / "
+            f"下距减仓位 -{_to_sell_pct:.2f}%」的窄走廊："
+            "向上突破解锁回补买盘，向下跌破解锁机械卖盘，双向不对称，"
+            "适合用期权表达而非盲目加方向性杠杆。" + _exp_bg
         )
 
     st.markdown(
