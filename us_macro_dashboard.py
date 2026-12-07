@@ -407,10 +407,24 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
     letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 6px;
 }
 .kpi-val { font-size: 1.48rem; font-weight: 700; color: #f8fafc; line-height: 1.15; }
-.kpi-sub { font-size: 0.75rem; margin-top: 6px; display: flex; align-items: center; gap: 6px; color: #94a3b8; }
-.delta-up { color: #10b981; font-weight: 600; }
-.delta-down { color: #ef4444; font-weight: 600; }
-.delta-neutral { color: #94a3b8; font-weight: 600; }
+.kpi-sub {
+    font-size: 0.74rem; margin-top: 7px;
+    display: flex; flex-direction: column; gap: 3px; color: #94a3b8;
+}
+.kpi-sub-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: nowrap;
+}
+.kpi-sub-meta {
+    font-size: 0.70rem; color: #94a3b8; line-height: 1.3;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.kpi-src {
+    font-size: 0.70rem; color: #94a3b8; white-space: nowrap; flex-shrink: 0;
+}
+.delta-up { color: #10b981; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.delta-down { color: #ef4444; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.delta-neutral { color: #94a3b8; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
 
 .regime-bar-bg {
     width: 100%; height: 6px; background: rgba(148, 163, 184, 0.14);
@@ -1204,13 +1218,20 @@ def _fetch_yahoo_v8_chart_single(session: requests.Session, sym: str) -> tuple[d
             # 收益率量纲统一在指标层用 FRED DGS10 交叉校验后归一（见 normalize_tnx）。
             chg_pct = 0.0
             prev_close = meta.get("previousClose")
-            if prev_close is not None and float(prev_close) > 0:
-                chg_pct = (px / float(prev_close) - 1.0) * 100.0
-            elif hist_df is not None and len(hist_df) >= 2:
+            # 周末/盘前 Yahoo 有时会把 previousClose 重置成最新收盘价导致假 +0.00%，
+            # 此时优先用日线序列上一交易日收盘价 (iloc[-2]) 计算真实单日涨跌幅。
+            use_hist_prev = (
+                hist_df is not None
+                and len(hist_df) >= 2
+                and (prev_close is None or float(prev_close) <= 0 or abs(px - float(prev_close)) < 1e-6)
+            )
+            if use_hist_prev:
                 last_c = float(hist_df["close"].iloc[-1])
-                prev_c = float(hist_df["close"].iloc[-2]) if abs(px - last_c) < 1e-4 else last_c
+                prev_c = float(hist_df["close"].iloc[-2]) if abs(px - last_c) < 1e-2 else last_c
                 if prev_c > 0:
                     chg_pct = (px / prev_c - 1.0) * 100.0
+            elif prev_close is not None and float(prev_close) > 0:
+                chg_pct = (px / float(prev_close) - 1.0) * 100.0
 
             as_of_str = None
             mkt_ts = meta.get("regularMarketTime")
@@ -3945,29 +3966,35 @@ st.markdown(
 spx_str = f"{spx_px:,.2f}" if spx_px is not None else "N/A"
 spx_src_html = _src_label(spx_src, spx_asof) + (f'<span class="stale-badge">滞后{spx_lag}日</span>' if spx_stale else "")
 tnx_str = f"{tnx_yield:.2f}%" if tnx_yield is not None else "N/A"
-tnx_src_html = (
-    f"FRED 定盘 {_fmt_mmdd(tnx_asof)}" if tnx_from_fred
-    else (f"实际利率 {real_rate:.2f}% · {_src_label(tnx_src, tnx_asof)}" if real_rate is not None else _src_label(tnx_src, tnx_asof))
+tnx_src_short = (
+    f"FRED {_fmt_mmdd(tnx_asof)}" if tnx_from_fred else _src_label(tnx_src, tnx_asof)
 ) + (f'<span class="stale-badge">滞后{tnx_lag}日</span>' if tnx_stale else "")
+tnx_meta_txt = f"实际利率 {real_rate:.2f}%" if real_rate is not None else "较前交易日收盘"
+
 hy_str = f"{hy_bps:.0f} bps" if hy_bps is not None else "N/A"
-hy_delta_html = (
-    f'<span class="{"delta-down" if hy_chg > 0 else "delta-up"} mono">{hy_chg * 100:+.0f} bps</span>'
-    f' <span>({_fmt_mmdd(hy_dt)})</span>'
+hy_delta_span = (
+    f'<span class="{"delta-down" if hy_chg > 0 else ("delta-up" if hy_chg < 0 else "delta-neutral")} mono">{hy_chg * 100:+.0f} bps</span>'
     if hy_chg is not None else '<span class="delta-neutral">等待 FRED</span>'
 )
+hy_src_short = f"FRED {_fmt_mmdd(hy_dt)}" if hy_dt else "等待 FRED"
+hy_meta_txt = f"归档分位 {hy_pct_rank:.0f}% · 较前日" if hy_pct_rank is not None else "T+1 日更"
+
 vix_str = f"{vix_live:.2f}" if vix_live is not None else "N/A"
 vix_ratio_str = f"{vix_ratio:.2f}x" if vix_ratio is not None else "N/A"
-vix_src_note = f"3M比 {vix_ratio_str} · {_src_label(vix_src, vix_asof)}" + (f'<span class="stale-badge">滞后{vix_lag}日</span>' if vix_stale else "")
-dbmf_str = f"${dbmf_px:.2f}" if dbmf_px is not None else "N/A"
-dbmf_src_note = _src_label(dbmf_src, dbmf_asof) if dbmf_px is not None else "趋势净值"
+vix_src_short = _src_label(vix_src, vix_asof) + (f'<span class="stale-badge">滞后{vix_lag}日</span>' if vix_stale else "")
+vix_meta_txt = f"VIX/3M {vix_ratio_str} · 较前日"
 
+dbmf_str = f"${dbmf_px:.2f}" if dbmf_px is not None else "N/A"
+dbmf_src_short = _src_label(dbmf_src, dbmf_asof) if dbmf_px is not None else "趋势净值"
+
+_short_layer_names = {"stress": "信用压力", "valuation": "估值赔率", "trend": "趋势资金"}
 _overview_rows = []
 for _k in ("stress", "valuation", "trend"):
     _lay = layers[_k]
     _overview_rows.append(
-        f'<div class="lm-row"><span style="width:62px;white-space:nowrap;color:#94a3b8;">{LAYER_META[_k]["cn"][:4]}</span>'
+        f'<div class="lm-row"><span style="width:58px;white-space:nowrap;color:#94a3b8;">{_short_layer_names[_k]}</span>'
         f'<span class="lm-bar">{_mini_bar(_lay["cnt"])}</span>'
-        f'<span style="width:56px;text-align:right;color:{LEVEL_HEX[_lay["level"]]};">'
+        f'<span style="width:56px;white-space:nowrap;text-align:right;color:{LEVEL_HEX[_lay["level"]]};">'
         f'{LAYER_META[_k]["labels"][_lay["level"]]}</span></div>'
     )
 
@@ -3977,39 +4004,48 @@ hero_html = (
     f'<div class="kpi-label">三层状态概览（无综合分）</div>'
     f'<div class="layer-mini">{"".join(_overview_rows)}</div>'
     f'<div class="kpi-sub mono" style="margin-top:7px;">'
-    f'<span style="color:#94a3b8;">有效 {len(all_levels) - n_unknown}/{len(all_levels)} · 置灰 {n_unknown}</span></div>'
+    f'<div class="kpi-sub-meta">有效 {len(all_levels) - n_unknown}/{len(all_levels)} · 置灰 {n_unknown}</div></div>'
     f'</div>'
 
     f'<div class="kpi-card" style="--accent:#3b82f6;">'
     f'<div class="kpi-label">S&amp;P 500 (^GSPC)</div>'
     f'<div class="kpi-val mono">{spx_str}</div>'
-    f'<div class="kpi-sub">{fmt_delta_span(spx_chg)} <span>{spx_src_html}</span></div>'
-    f'</div>'
+    f'<div class="kpi-sub">'
+    f'<div class="kpi-sub-row">{fmt_delta_span(spx_chg)}<span class="kpi-src">{spx_src_html}</span></div>'
+    f'<div class="kpi-sub-meta">较前交易日收盘</div>'
+    f'</div></div>'
 
     f'<div class="kpi-card" style="--accent:#06b6d4;">'
     f'<div class="kpi-label">10Y 美债收益率 (^TNX)</div>'
     f'<div class="kpi-val mono">{tnx_str}</div>'
-    f'<div class="kpi-sub">{fmt_delta_span(tnx_chg, "%", invert=True)} <span>{tnx_src_html}</span></div>'
-    f'</div>'
+    f'<div class="kpi-sub">'
+    f'<div class="kpi-sub-row">{fmt_delta_span(tnx_chg, "%", invert=True)}<span class="kpi-src">{tnx_src_short}</span></div>'
+    f'<div class="kpi-sub-meta">{tnx_meta_txt}</div>'
+    f'</div></div>'
 
     f'<div class="kpi-card" style="--accent:#f59e0b;">'
     f'<div class="kpi-label">HY OAS 信用利差</div>'
     f'<div class="kpi-val mono">{hy_str}</div>'
-    f'<div class="kpi-sub">{hy_delta_html}'
-    f'{" <span>· 分位 " + f"{hy_pct_rank:.0f}%" + "</span>" if hy_pct_rank is not None else ""}</div>'
-    f'</div>'
+    f'<div class="kpi-sub">'
+    f'<div class="kpi-sub-row">{hy_delta_span}<span class="kpi-src">{hy_src_short}</span></div>'
+    f'<div class="kpi-sub-meta">{hy_meta_txt}</div>'
+    f'</div></div>'
 
     f'<div class="kpi-card" style="--accent:#ef4444;">'
     f'<div class="kpi-label">VIX / 期限结构</div>'
     f'<div class="kpi-val mono">{vix_str}</div>'
-    f'<div class="kpi-sub">{fmt_delta_span(vix_chg, "%", invert=True)} <span>{vix_src_note}</span></div>'
-    f'</div>'
+    f'<div class="kpi-sub">'
+    f'<div class="kpi-sub-row">{fmt_delta_span(vix_chg, "%", invert=True)}<span class="kpi-src">{vix_src_short}</span></div>'
+    f'<div class="kpi-sub-meta">{vix_meta_txt}</div>'
+    f'</div></div>'
 
     f'<div class="kpi-card" style="--accent:#a855f7;">'
     f'<div class="kpi-label">DBMF (CTA 代理 ETF)</div>'
     f'<div class="kpi-val mono">{dbmf_str}</div>'
-    f'<div class="kpi-sub">{fmt_delta_span(dbmf_chg)} <span>{dbmf_src_note}</span></div>'
-    f'</div>'
+    f'<div class="kpi-sub">'
+    f'<div class="kpi-sub-row">{fmt_delta_span(dbmf_chg)}<span class="kpi-src">{dbmf_src_short}</span></div>'
+    f'<div class="kpi-sub-meta">趋势净值 · 较前交易日</div>'
+    f'</div></div>'
     f'</div>'
 )
 st.markdown(hero_html, unsafe_allow_html=True)
