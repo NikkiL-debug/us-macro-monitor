@@ -29,6 +29,7 @@ st.set_page_config(
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "macro_config.json"
 FRED_ARCHIVE_CSV = BASE_DIR / "fred_macro_archive.csv"
+STATE_HISTORY_FILE = BASE_DIR / "state_history.json"
 ENV_FILE = BASE_DIR / ".env"
 
 FRED_SERIES = {
@@ -788,6 +789,42 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
     padding: 1px 5px; border-radius: 4px; margin-left: 5px;
     background: rgba(245, 158, 11, 0.20); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45);
 }
+
+/* ============ v3.3 新增：状态跃迁告警条 / 方向变化着色 ============ */
+.trans-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: rgba(15, 23, 42, 0.82);
+    border: 1px solid rgba(148, 163, 184, 0.20);
+    border-left: 3px solid var(--tr-color, #64748b);
+    border-radius: 9px;
+    padding: 8px 14px;
+    margin-bottom: 12px;
+    font-size: 0.79rem;
+    color: #e2e8f0;
+}
+.trans-bar.live-alert {
+    background: linear-gradient(90deg, rgba(245, 158, 11, 0.14) 0%, rgba(15, 23, 42, 0.88) 100%);
+    border-color: rgba(245, 158, 11, 0.45);
+}
+.trans-tag {
+    display: inline-block; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.05em;
+    padding: 1px 7px; border-radius: 4px; margin-right: 8px;
+    background: rgba(148, 163, 184, 0.22); color: #e2e8f0;
+}
+.trans-tag.hot { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
+.trans-tag.good { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.trans-tag.warn { background: rgba(245, 158, 11, 0.24); color: #fcd34d; }
+.trans-meta { font-size: 0.72rem; color: #94a3b8; white-space: nowrap; }
+.jump-badge {
+    display: inline-block; font-size: 0.68rem; font-weight: 700;
+    padding: 1px 6px; border-radius: 4px; margin-left: 6px; vertical-align: middle;
+    background: rgba(245, 158, 11, 0.20); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.jump-badge.worse { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border-color: rgba(239, 68, 68, 0.50); }
+.jump-badge.better { background: rgba(16, 185, 129, 0.20); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.45); }
+.d-good { color: #34d399; font-weight: 600; }
+.d-bad { color: #f87171; font-weight: 600; }
+.d-flat { color: #94a3b8; }
 </style>
 """,
     unsafe_allow_html=True,
@@ -2107,13 +2144,18 @@ else:
                             "请核对是否漏打一位小数（例如 3.47 应为 34.7）。"
                         )
                     else:
+                        _prev_sp = round(float(cfg.get("aaii_bullish", 0)) - float(cfg.get("aaii_bearish", 0)), 2)
+                        _new_sp = round(float(in_bull) - float(in_bear), 2)
+                        _aaii_payload = {
+                            "aaii_bullish": round(in_bull, 2),
+                            "aaii_neutral": round(in_neut, 2),
+                            "aaii_bearish": round(in_bear, 2),
+                            "aaii_updated": today_bj_str,
+                        }
+                        if cfg.get("aaii_updated") != today_bj_str or abs(_new_sp - _prev_sp) > 1e-4:
+                            _aaii_payload["aaii_prev_spread"] = _prev_sp
                         ok, msg = save_config_updates(
-                            {
-                                "aaii_bullish": round(in_bull, 2),
-                                "aaii_neutral": round(in_neut, 2),
-                                "aaii_bearish": round(in_bear, 2),
-                                "aaii_updated": today_bj_str,
-                            },
+                            _aaii_payload,
                             commit_msg=f"Update AAII sentiment ({today_bj_str})",
                         )
                         if ok:
@@ -2728,14 +2770,48 @@ vix_ratio = None
 if vix_live and vix3m_px and vix3m_px > 0:
     vix_ratio = round(float(vix_live) / float(vix3m_px), 3)
 
-# VIX 期限结构近 5 日变化（使用 FRED VIXCLS/VIX3M 序列计算方向）
+# VIX 期限结构近 5 日 / 20 日变化（使用 FRED VIXCLS/VIX3M 序列）
 vix_ratio_d5 = None
+vix_ratio_d20 = None
 _vix_s = _fred_series("VIXCLS")
 _vix3m_s = _fred_series("VIX3M")
 if _vix_s is not None and _vix3m_s is not None:
     _vr_df = (_vix_s / _vix3m_s).dropna()
     if len(_vr_df) >= 6:
         vix_ratio_d5 = round(float(_vr_df.iloc[-1] - _vr_df.iloc[-6]), 2)
+    if len(_vr_df) >= 21:
+        vix_ratio_d20 = round(float(_vr_df.iloc[-1] - _vr_df.iloc[-21]), 2)
+
+# 10Y 收益率与 ERP 近 5 日 / 20 日变化（全用已有 FRED / 行情序列，零新数据源）
+dgs10_d5_bp = _fred_delta_n("DGS10", 5, 100.0)
+dgs10_d20_bp = _fred_delta_n("DGS10", 20, 100.0)
+
+erp_d5_bp = None
+erp_d20_bp = None
+_spx_hist_s = _fred_series("SP500")
+_dgs10_s = _fred_series("DGS10")
+if _spx_hist_s is not None and _dgs10_s is not None and cfg.get("forward_eps", 0) > 0:
+    _erp_df = pd.concat([_spx_hist_s.rename("spx"), _dgs10_s.rename("tnx")], axis=1).dropna()
+    if not _erp_df.empty:
+        _erp_s = (100.0 * float(cfg["forward_eps"]) / _erp_df["spx"]) - _erp_df["tnx"]
+        if len(_erp_s) >= 6:
+            erp_d5_bp = round(float((_erp_s.iloc[-1] - _erp_s.iloc[-6]) * 100.0), 0)
+        if len(_erp_s) >= 21:
+            erp_d20_bp = round(float((_erp_s.iloc[-1] - _erp_s.iloc[-21]) * 100.0), 0)
+
+# SPX 近 5 日 / 20 日涨跌幅（用于 CTA 触发距离的变化方向）
+spx_d5_pct = None
+spx_d20_pct = None
+_spx_px_s = None
+if "^GSPC" in hist_map and not hist_map["^GSPC"].empty:
+    _spx_px_s = hist_map["^GSPC"].set_index("date")["close"].dropna()
+elif _spx_hist_s is not None:
+    _spx_px_s = _spx_hist_s
+if _spx_px_s is not None:
+    if len(_spx_px_s) >= 6 and float(_spx_px_s.iloc[-6]) > 0:
+        spx_d5_pct = round((float(_spx_px_s.iloc[-1]) / float(_spx_px_s.iloc[-6]) - 1.0) * 100.0, 2)
+    if len(_spx_px_s) >= 21 and float(_spx_px_s.iloc[-21]) > 0:
+        spx_d20_pct = round((float(_spx_px_s.iloc[-1]) / float(_spx_px_s.iloc[-21]) - 1.0) * 100.0, 2)
 
 # 2s10s 宏观周期状态机（移出压力层投票，作为独立周期背景）：
 #   - 当前 < 0%：倒挂预警（red，领先 6–24M）
@@ -2790,6 +2866,8 @@ curve_state = eval_curve_state(_fred_series("T10Y2Y"), curve_2s10s)
 ratio_df = None
 ma20_ratio = None
 rsp_spy_dev_pct = None
+rsp_d5_pct = None
+rsp_d20_pct = None
 if "RSP" in hist_map and "SPY" in hist_map:
     _rsp = hist_map["RSP"].set_index("date")["close"]
     _spy = hist_map["SPY"].set_index("date")["close"]
@@ -2800,6 +2878,14 @@ if "RSP" in hist_map and "SPY" in hist_map:
             rsp_spy_dev_pct = round(
                 (float(ratio_df.iloc[-1]) / float(ma20_ratio.iloc[-1]) - 1.0) * 100.0, 2
             )
+        rsp_d5_pct = (
+            round((float(ratio_df.iloc[-1]) / float(ratio_df.iloc[-6]) - 1.0) * 100.0, 2)
+            if len(ratio_df) >= 6 and float(ratio_df.iloc[-6]) > 0 else None
+        )
+        rsp_d20_pct = (
+            round((float(ratio_df.iloc[-1]) / float(ratio_df.iloc[-21]) - 1.0) * 100.0, 2)
+            if len(ratio_df) >= 21 and float(ratio_df.iloc[-21]) > 0 else None
+        )
 
 # 顶背离：标普创 20 日新高，但等权比值 / 广度没有同步新高
 spx_at_20d_high = False
@@ -2834,6 +2920,20 @@ if spx_at_20d_high and len(breadth_hist) >= 20:
         div_signals.append(
             f"广度背离：标普创 20 日新高，但 S5FI {_bvals[-1]:.1f}% 比近 20 期高点低 {max(_bvals) - _bvals[-1]:.1f}pp"
         )
+
+# 广度近 5 期 / 20 期变化（来自 breadth_history.json）
+s5fi_d5_pp = None
+s5fi_d20_pp = None
+s5fi_d_label = None
+_bh_valid = [h for h in breadth_hist if isinstance(h, dict) and "s5fi" in h]
+if len(_bh_valid) >= 6:
+    s5fi_d5_pp = round(float(_bh_valid[-1]["s5fi"]) - float(_bh_valid[-6]["s5fi"]), 1)
+    s5fi_d_label = "Δ5d"
+elif len(_bh_valid) >= 2:
+    s5fi_d5_pp = round(float(_bh_valid[-1]["s5fi"]) - float(_bh_valid[-2]["s5fi"]), 1)
+    s5fi_d_label = "较上期"
+if len(_bh_valid) >= 21:
+    s5fi_d20_pp = round(float(_bh_valid[-1]["s5fi"]) - float(_bh_valid[-21]["s5fi"]), 1)
 
 # ---- 7.3 三层判定（含广度 90% 样本护栏 + 手动数据超 14 天过期降灰）----
 # 广度样本护栏：样本字符串必须满足 valid/total >= 90%，且缺键时返回 None 落灰而非 0 报红
@@ -2907,9 +3007,34 @@ def _fmt(v, unit="", digits=0, sign=False):
 
 
 # 压力层回到 HY / CCC / VIX 三项（2s10s 已移至独立宏观周期背景卡）
+def _fmt_dir(val, unit="", digits=0, high_is_bad=False, flat_eps=1e-6) -> str:
+    """将变化量格式化为带方向箭头与语义色的小字（变好=绿，变差=红，走平=灰）。"""
+    if val is None:
+        return ""
+    if abs(val) <= flat_eps:
+        return f'<span class="d-flat mono">→0{unit}</span>'
+    is_up = val > 0
+    arrow = "↑" if is_up else "↓"
+    cls = ("d-bad" if is_up else "d-good") if high_is_bad else ("d-good" if is_up else "d-bad")
+    return f'<span class="{cls} mono">{arrow}{val:+.{digits}f}{unit}</span>'
+
+
+def _join_deltas(d5_html: str, d20_html: str, lbl5: str = "Δ5d", lbl20: str = "Δ20d") -> str:
+    parts = []
+    if d5_html:
+        parts.append(f"{lbl5} {d5_html}")
+    if d20_html:
+        parts.append(f"{lbl20} {d20_html}")
+    return " / ".join(parts)
+
+
 _hy_note_parts = []
-if hy_d20 is not None:
-    _hy_note_parts.append(f"Δ20d {hy_d20:+.0f}bp")
+_hy_delta = _join_deltas(
+    _fmt_dir(hy_d5, "bp", 0, high_is_bad=True, flat_eps=0.5),
+    _fmt_dir(hy_d20, "bp", 0, high_is_bad=True, flat_eps=0.5),
+)
+if _hy_delta:
+    _hy_note_parts.append(_hy_delta)
 if hy_pct_rank is not None:
     _hy_note_parts.append(f"分位 {hy_pct_rank:.0f}%")
 if hy_z is not None:
@@ -2918,8 +3043,12 @@ if hy_dt:
     _hy_note_parts.append(f"as-of {_fmt_mmdd(hy_dt)}")
 
 _ccc_note_parts = []
-if ccc_d20 is not None:
-    _ccc_note_parts.append(f"Δ20d {ccc_d20:+.0f}bp")
+_ccc_delta = _join_deltas(
+    _fmt_dir(ccc_d5, "bp", 0, high_is_bad=True, flat_eps=1.0),
+    _fmt_dir(ccc_d20, "bp", 0, high_is_bad=True, flat_eps=1.0),
+)
+if _ccc_delta:
+    _ccc_note_parts.append(_ccc_delta)
 if ccc_pct_rank is not None:
     _ccc_note_parts.append(f"分位 {ccc_pct_rank:.0f}%")
 if ccc_bps is not None and hy_bps and hy_bps > 0:
@@ -2928,25 +3057,32 @@ if ccc_dt:
     _ccc_note_parts.append(f"as-of {_fmt_mmdd(ccc_dt)}")
 
 _vix_note_parts = [f"VIX {_fmt(vix_live, '', 1)} / 3M {_fmt(vix3m_px, '', 1)}"]
-if vix_ratio_d5 is not None:
-    _vix_note_parts.append(f"Δ5d {vix_ratio_d5:+.2f}")
+_vix_delta = _join_deltas(
+    _fmt_dir(vix_ratio_d5, "", 2, high_is_bad=True, flat_eps=0.005),
+    _fmt_dir(vix_ratio_d20, "", 2, high_is_bad=True, flat_eps=0.005),
+)
+if _vix_delta:
+    _vix_note_parts.append(_vix_delta)
 if vix_asof:
     _vix_note_parts.append(f"{'FRED ' if vix_src == 'fred' else ''}{_fmt_mmdd(vix_asof)}")
 
 items_stress = [
     {
+        "key": "hy",
         "name": "HY OAS",
         "level": level_hy,
         "value": _fmt(hy_bps, " bps", 0),
         "note": " · ".join(_hy_note_parts) if _hy_note_parts else "样本不足",
     },
     {
+        "key": "ccc",
         "name": "CCC 尾部利差",
         "level": level_ccc,
         "value": _fmt(ccc_bps, " bps", 0),
         "note": " · ".join(_ccc_note_parts) if _ccc_note_parts else "信用金丝雀",
     },
     {
+        "key": "vix",
         "name": "VIX 期限结构",
         "level": level_vix,
         "value": _fmt(vix_ratio, "x", 2),
@@ -2955,55 +3091,97 @@ items_stress = [
 ]
 
 _eps_tag = f"EPS {_fmt_mmdd(cfg.get('eps_updated'))}" + (" · 过期>14d" if eps_expired_hard else "")
+_erp_delta = _join_deltas(
+    _fmt_dir(erp_d5_bp, "bp", 0, high_is_bad=False, flat_eps=0.5),
+    _fmt_dir(erp_d20_bp, "bp", 0, high_is_bad=False, flat_eps=0.5),
+)
+_erp_note = f"ERP {_fmt(erp, '%', 2, sign=True)}" + (f" · {_erp_delta}" if _erp_delta else "") + f" · {_eps_tag}"
+
+_tnx_delta = _join_deltas(
+    _fmt_dir(dgs10_d5_bp, "bp", 0, high_is_bad=True, flat_eps=0.5),
+    _fmt_dir(dgs10_d20_bp, "bp", 0, high_is_bad=True, flat_eps=0.5),
+)
+_tnx_buf_note = (f"10Y {_tnx_delta} · " if _tnx_delta else "ERP 归零余量 · ") + f"10Y {_src_label(tnx_src, tnx_asof)}"
+
 items_valuation = [
     {
+        "key": "erp_pct",
         "name": "ERP 分位（经验锚）",
         "level": level_erp_pct,
         "value": _fmt(erp_pct, " 分位", 0),
-        "note": f"ERP {_fmt(erp, '%', 2, sign=True)} · {_eps_tag}",
+        "note": _erp_note,
     },
     {
+        "key": "erp_buf",
         "name": "10Y 利率缓冲",
         "level": level_erp_buf,
         "value": _fmt(erp_buffer_bp, " bp", 0),
-        "note": f"ERP 归零余量 · 10Y {_src_label(tnx_src, tnx_asof)}",
+        "note": _tnx_buf_note,
     },
 ]
 
 _bd_val_txt = f"{s5fi:.1f}/{s5th:.1f}%" if (s5fi is not None and s5th is not None) else "未达标/灰"
+_bd_delta = _join_deltas(
+    _fmt_dir(s5fi_d5_pp, "pp", 1, high_is_bad=False, flat_eps=0.05),
+    _fmt_dir(s5fi_d20_pp, "pp", 1, high_is_bad=False, flat_eps=0.05),
+    lbl5=s5fi_d_label or "Δ5d",
+)
 _bd_note_txt = (
-    f"50D/200D · as-of {_fmt_mmdd(cfg.get('breadth_as_of', cfg.get('breadth_updated')))}"
+    (f"50D {_bd_delta} · " if _bd_delta else f"50D/200D · 历史积累中({len(_bh_valid)}期) · ")
+    + f"as-of {_fmt_mmdd(cfg.get('breadth_as_of', cfg.get('breadth_updated')))}"
     if breadth_sample_ok
     else f"样本 {cfg.get('breadth_sample_size', '未自算')} (<90%已置灰)"
 )
-_cta_note_txt = f"触发位 {_fmt_mmdd(cfg.get('cta_updated'))}" + (
+
+_rsp_delta = _join_deltas(
+    _fmt_dir(rsp_d5_pct, "%", 2, high_is_bad=False, flat_eps=0.01),
+    _fmt_dir(rsp_d20_pct, "%", 2, high_is_bad=False, flat_eps=0.01),
+)
+_rsp_note_txt = "偏离20MA" + (f" · {_rsp_delta}" if _rsp_delta else "")
+
+_spx_delta = _join_deltas(
+    _fmt_dir(spx_d5_pct, "%", 1, high_is_bad=False, flat_eps=0.05),
+    _fmt_dir(spx_d20_pct, "%", 1, high_is_bad=False, flat_eps=0.05),
+)
+_cta_note_txt = (f"SPX {_spx_delta} · " if _spx_delta else "") + f"触发位 {_fmt_mmdd(cfg.get('cta_updated'))}" + (
     " · 过期>14d" if cta_expired_hard else (f" · SPX滞后{spx_lag}日" if spx_stale else f" · 减仓 {cta_sell_lvl:,.0f}")
 )
-_aaii_note_txt = f"AAII {_fmt_mmdd(cfg.get('aaii_updated'))}" + (
+
+_aaii_prev_sp = _cfg_num(cfg, "aaii_prev_spread")
+_aaii_diff_prev = round(aaii_spread - _aaii_prev_sp, 1) if (aaii_spread is not None and _aaii_prev_sp is not None) else None
+_aaii_delta_txt = (
+    f"较上期 {_fmt_dir(_aaii_diff_prev, 'pp', 1, high_is_bad=True, flat_eps=0.05)} · "
+    if _aaii_diff_prev is not None else ""
+)
+_aaii_note_txt = _aaii_delta_txt + f"AAII {_fmt_mmdd(cfg.get('aaii_updated'))}" + (
     " · 过期>14d" if aaii_expired_hard
     else (" · 极冷买点" if (aaii_spread is not None and aaii_spread <= TH["aaii"]["low"]) else "")
 )
 
 items_trend = [
     {
+        "key": "breadth",
         "name": "市场广度",
         "level": level_s5,
         "value": _bd_val_txt,
         "note": _bd_note_txt,
     },
     {
+        "key": "rsp_spy",
         "name": "RSP/SPY 相对强度",
         "level": level_rsp,
         "value": _fmt(rsp_spy_dev_pct, "%", 2, sign=True),
-        "note": "相对 20 日均线",
+        "note": _rsp_note_txt,
     },
     {
+        "key": "cta",
         "name": "CTA 触发距离",
         "level": level_cta,
         "value": f"距反转位 {cta_dist_neutral_pct:+.1f}%" if cta_dist_neutral_pct is not None else "N/A",
         "note": _cta_note_txt,
     },
     {
+        "key": "aaii",
         "name": "AAII 多空差",
         "level": level_aaii,
         "value": f"{aaii_spread:+.1f} pp" if aaii_spread is not None else "N/A",
@@ -3029,6 +3207,127 @@ sig_cta = level_cta
 all_levels = [it["level"] for it in (items_stress + items_valuation + items_trend)]
 n_unknown = sum(1 for lv in all_levels if lv == "unknown")
 unknown_names = [it["name"] for it in (items_stress + items_valuation + items_trend) if it["level"] == "unknown"]
+
+# ---- 7.3a 跨日状态跃迁检测（读取 state_history.json，按「变化」而非「常亮状态」告警）----
+ITEM_CN_MAP = {
+    "hy": "HY OAS", "ccc": "CCC 利差", "vix": "VIX 结构",
+    "erp_pct": "ERP 分位", "erp_buf": "10Y 缓冲",
+    "breadth": "市场广度", "rsp_spy": "RSP/SPY", "cta": "CTA 距离", "aaii": "AAII 情绪",
+}
+
+
+def _diff_snapshots(prev_s: dict, cur_s: dict) -> dict:
+    """比较两期快照的层跃迁与细项跃迁。"""
+    layer_changes = []
+    item_changes = []
+    worst_dir = "info"  # worse > better > info
+    layer_jump_map = {}
+
+    for lk in ("stress", "valuation", "trend"):
+        p_lv = prev_s.get(lk, "unknown")
+        c_lv = cur_s.get(lk, "unknown")
+        if p_lv != c_lv and p_lv in LEVEL_RANK and c_lv in LEVEL_RANK:
+            direction = "worse" if LEVEL_RANK[c_lv] < LEVEL_RANK[p_lv] else "better"
+            txt = f"{LAYER_META[lk]['cn']} {LEVEL_CN[p_lv]}→{LEVEL_CN[c_lv]}"
+            layer_changes.append({"key": lk, "txt": txt, "dir": direction})
+            layer_jump_map[lk] = {"txt": f"{LEVEL_CN[p_lv]}→{LEVEL_CN[c_lv]}", "dir": direction}
+            if direction == "worse":
+                worst_dir = "worse"
+            elif worst_dir != "worse":
+                worst_dir = "better"
+
+    p_items = prev_s.get("items") or {}
+    c_items = cur_s.get("items") or {}
+    for ik, label in ITEM_CN_MAP.items():
+        p_lv = p_items.get(ik, "unknown")
+        c_lv = c_items.get(ik, "unknown")
+        if p_lv != c_lv and p_lv in LEVEL_RANK and c_lv in LEVEL_RANK:
+            direction = "worse" if LEVEL_RANK[c_lv] < LEVEL_RANK[p_lv] else "better"
+            item_changes.append({"key": ik, "txt": f"{label} {LEVEL_CN[p_lv]}→{LEVEL_CN[c_lv]}", "dir": direction})
+            if direction == "worse":
+                worst_dir = "worse"
+            elif worst_dir != "worse":
+                worst_dir = "better"
+
+    return {
+        "has_change": bool(layer_changes or item_changes),
+        "layer_changes": layer_changes,
+        "item_changes": item_changes,
+        "layer_jump_map": layer_jump_map,
+        "dir": worst_dir,
+    }
+
+
+def detect_state_transitions(history: list[dict], current_snap: dict, ref_date: date) -> dict:
+    clean_hist = sorted(
+        [h for h in history if isinstance(h, dict) and h.get("date")],
+        key=lambda x: str(x["date"]),
+    )
+    if not clean_hist:
+        return {"status": "empty", "live": None, "last": None, "history_len": 0, "layer_jump_map": {}}
+
+    # 1. 今日实时状态 vs 最近一期非今日的历史记录（若全为今日则不报假跃迁）
+    prev_entries = [h for h in clean_hist if str(h["date"])[:10] < current_snap["date"]]
+    baseline = prev_entries[-1] if prev_entries else clean_hist[-1]
+    live_diff = _diff_snapshots(baseline, current_snap) if baseline else {"has_change": False, "layer_jump_map": {}}
+
+    if live_diff["has_change"]:
+        return {
+            "status": "live_jump",
+            "live": {
+                "from_date": str(baseline["date"])[:10],
+                "to_date": current_snap["date"],
+                **live_diff,
+            },
+            "last": None,
+            "history_len": len(clean_hist),
+            "layer_jump_map": live_diff["layer_jump_map"],
+        }
+
+    # 2. 今日无跃迁：向前扫描历史记录寻找最近一次状态跃迁
+    for idx in range(len(clean_hist) - 1, 0, -1):
+        d_res = _diff_snapshots(clean_hist[idx - 1], clean_hist[idx])
+        if d_res["has_change"]:
+            t_dt = parse_iso_date(str(clean_hist[idx]["date"]))
+            days_ago = max(0, (ref_date - t_dt).days) if t_dt else None
+            return {
+                "status": "past_jump",
+                "live": None,
+                "last": {
+                    "date": str(clean_hist[idx]["date"])[:10],
+                    "days_ago": days_ago,
+                    **d_res,
+                },
+                "history_len": len(clean_hist),
+                "layer_jump_map": {},
+            }
+
+    return {
+        "status": "stable",
+        "live": None,
+        "last": {"since": str(clean_hist[0]["date"])[:10], "latest": str(clean_hist[-1]["date"])[:10]},
+        "history_len": len(clean_hist),
+        "layer_jump_map": {},
+    }
+
+
+state_history = []
+if STATE_HISTORY_FILE.exists():
+    try:
+        _raw_sh = json.loads(STATE_HISTORY_FILE.read_text(encoding="utf-8"))
+        if isinstance(_raw_sh, list):
+            state_history = _raw_sh
+    except Exception:
+        state_history = []
+
+current_state_snap = {
+    "date": now_ny.date().strftime("%Y-%m-%d"),
+    "stress": layers["stress"]["level"],
+    "valuation": layers["valuation"]["level"],
+    "trend": layers["trend"]["level"],
+    "items": {it["key"]: it["level"] for it in (items_stress + items_valuation + items_trend)},
+}
+transition_info = detect_state_transitions(state_history, current_state_snap, now_ny.date())
 
 # ---- 7.3b 交易行动条规则映射（把三层形容词直接翻译成可执行的仓位/网格动作）----
 _lv_s = layers["stress"]["level"]
@@ -3228,6 +3527,53 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# ---- 状态跃迁告警条（只高亮「发生变化」的信号，解决常亮灯疲劳）----
+if transition_info["status"] == "live_jump":
+    _lv = transition_info["live"]
+    _tr_dir = _lv["dir"]
+    _tr_col = "#ef4444" if _tr_dir == "worse" else ("#10b981" if _tr_dir == "better" else "#f59e0b")
+    _tag_cls = "hot" if _tr_dir == "worse" else ("good" if _tr_dir == "better" else "warn")
+    _l_txt = " · ".join(c["txt"] for c in _lv["layer_changes"])
+    _i_txt = "、".join(c["txt"] for c in _lv["item_changes"])
+    _body = (_l_txt + (f"（细项：{_i_txt}）" if _i_txt else "")) if _l_txt else f"细项变动：{_i_txt}"
+    st.markdown(
+        f'<div class="trans-bar live-alert" style="--tr-color:{_tr_col};">'
+        f'<div><span class="trans-tag {_tag_cls}">⚡ 今日状态跃迁</span><b>{_body}</b></div>'
+        f'<span class="trans-meta mono">较上期快照 {_lv["from_date"]}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+elif transition_info["status"] == "past_jump":
+    _ls = transition_info["last"]
+    _days_lbl = f"{_ls['days_ago']} 天前" if _ls["days_ago"] is not None else _ls["date"]
+    _l_txt = " · ".join(c["txt"] for c in _ls["layer_changes"])
+    _i_txt = "、".join(c["txt"] for c in _ls["item_changes"][:3])
+    _summary = _l_txt if _l_txt else _i_txt
+    st.markdown(
+        f'<div class="trans-bar" style="--tr-color:#64748b;">'
+        f'<div><span class="trans-tag">状态跃迁追踪</span>上次变化：<b>{_days_lbl}</b>（{_ls["date"]} · {_summary}）｜ 今日三层无新跃迁</div>'
+        f'<span class="trans-meta mono">已归档 {transition_info["history_len"]} 期</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+elif transition_info["status"] == "stable":
+    _ls = transition_info["last"]
+    st.markdown(
+        f'<div class="trans-bar" style="--tr-color:#3b82f6;">'
+        f'<div><span class="trans-tag">状态跃迁追踪</span>近 {transition_info["history_len"]} 期三层状态保持稳定，无级别跃迁（今日可按既定策略执行）</div>'
+        f'<span class="trans-meta mono">{_ls["since"]} ~ {_ls["latest"]}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+else:
+    st.markdown(
+        '<div class="trans-bar" style="--tr-color:#475569;">'
+        '<div><span class="trans-tag">状态跃迁追踪</span>已启用 · 等待下一次 06:30 自动任务写入首条 <code>state_history.json</code> 快照后开始追踪跃迁</div>'
+        '<span class="trans-meta mono">0 期归档</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
 # 数据质量提示：unknown ≥ 2 或某层无有效样本，或核心行情已降级滞后时明确提醒
 _layer_empty = [LAYER_META[k]["cn"] for k in layers if layers[k]["valid"] == 0]
 if n_unknown >= 2 or _layer_empty or spx_stale:
@@ -3310,10 +3656,12 @@ def _layer_card(key: str) -> str:
             f'<div class="li-note">{it["note"]}</div>'
             f'</div>'
         )
+    _jm = transition_info.get("layer_jump_map", {}).get(key)
+    _jump_html = f'<span class="jump-badge {_jm["dir"]}">{_jm["txt"]}</span>' if _jm else ""
     return (
         f'<div class="layer-card" style="--layer-accent:{meta["accent"]};">'
         f'<div class="layer-name">{meta["cn"]}</div>'
-        f'<div class="layer-verdict" style="color:{LEVEL_HEX[lv]};">{meta["labels"][lv]}</div>'
+        f'<div class="layer-verdict" style="color:{LEVEL_HEX[lv]};">{meta["labels"][lv]}{_jump_html}</div>'
         f'<div class="layer-count">{cnt_txt} · {meta["q"]}</div>'
         f'<div class="layer-mini"><div class="lm-bar">{_mini_bar(cnt)}</div></div>'
         f'<div class="layer-items">{"".join(rows)}</div>'

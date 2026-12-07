@@ -19,6 +19,7 @@ FRED_ARCHIVE_CSV = BASE_DIR / "fred_macro_archive.csv"
 TICKER_CACHE_FILE = BASE_DIR / "sp500_tickers_cache.json"
 # 广度历史序列：供看板做「指数新高 vs 广度未新高」顶背离检测
 BREADTH_HISTORY_FILE = BASE_DIR / "breadth_history.json"
+STATE_HISTORY_FILE = BASE_DIR / "state_history.json"
 
 # 最小有效样本占比：90%。Yahoo 日常会因代码变更/拆股/单批限流丢掉几只，
 # 门槛设到 495 会让定时任务大概率天天空转，450/500 是实战与准确性的折中。
@@ -36,6 +37,7 @@ FRED_SERIES = {
     "DFII10": "DFII10",
     "VIXCLS": "VIXCLS",
     # 新增：期限利差（宏观周期领先量）与 3M VIX（VIX 期限结构分母）
+    "SP500": "SP500",
     "T10Y2Y": "T10Y2Y",
     "VIX3M": "VXVCLS",
 }
@@ -295,39 +297,58 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
 
 
 def update_fred_archive_if_key_present() -> None:
-    """可选：在 GitHub Actions 中同步永久归档 FRED OAS 历史 CSV"""
+    """在 GitHub Actions 中同步永久归档 FRED 历史 CSV（有 Key 走 API，无 Key 自动降级官方 CSV）"""
     api_key = os.getenv("FRED_API_KEY", "").strip()
-    if not api_key:
-        log_msg("FRED_API_KEY not set in env; skipping FRED CSV archive step.")
-        return
-
     session = requests.Session()
     session.headers.update({"User-Agent": "US-Macro-Monitor-Actions"})
     start_date = (datetime.now() - timedelta(days=1300)).strftime("%Y-%m-%d")
     frames = []
 
     for col_name, series_id in FRED_SERIES.items():
-        try:
-            r = session.get(
-                "https://api.stlouisfed.org/fred/series/observations",
-                params={
-                    "series_id": series_id,
-                    "api_key": api_key,
-                    "file_type": "json",
-                    "observation_start": start_date,
-                },
-                timeout=15,
-            )
-            r.raise_for_status()
-            rows = [
-                {"date": item["date"], col_name: float(item["value"])}
-                for item in r.json().get("observations", [])
-                if item.get("value") not in (None, ".")
-            ]
-            if rows:
-                frames.append(pd.DataFrame(rows).set_index("date"))
-        except Exception as e:
-            log_msg(f"FRED {series_id} warning: {e}")
+        s_df = None
+        if api_key:
+            try:
+                r = session.get(
+                    "https://api.stlouisfed.org/fred/series/observations",
+                    params={
+                        "series_id": series_id,
+                        "api_key": api_key,
+                        "file_type": "json",
+                        "observation_start": start_date,
+                    },
+                    timeout=15,
+                )
+                r.raise_for_status()
+                rows = [
+                    {"date": item["date"], col_name: float(item["value"])}
+                    for item in r.json().get("observations", [])
+                    if item.get("value") not in (None, ".")
+                ]
+                if rows:
+                    s_df = pd.DataFrame(rows).set_index("date")
+            except Exception as e:
+                log_msg(f"FRED API {series_id} warning: {e}")
+
+        if s_df is None:
+            try:
+                r_csv = session.get(
+                    "https://fred.stlouisfed.org/graph/fredgraph.csv",
+                    params={"id": series_id, "cosd": start_date},
+                    timeout=15,
+                )
+                r_csv.raise_for_status()
+                raw_csv = pd.read_csv(io.StringIO(r_csv.text))
+                if not raw_csv.empty and len(raw_csv.columns) >= 2:
+                    d_col, v_col = raw_csv.columns[0], raw_csv.columns[1]
+                    raw_csv[col_name] = pd.to_numeric(raw_csv[v_col], errors="coerce")
+                    clean_csv = raw_csv[[d_col, col_name]].dropna()
+                    if not clean_csv.empty:
+                        s_df = clean_csv.rename(columns={d_col: "date"}).set_index("date")
+            except Exception as e:
+                log_msg(f"FRED CSV {series_id} warning: {e}")
+
+        if s_df is not None:
+            frames.append(s_df)
 
     if not frames:
         return
@@ -349,6 +370,207 @@ def update_fred_archive_if_key_present() -> None:
     log_msg(f"FRED archive updated: {len(merged)} rows saved to {FRED_ARCHIVE_CSV.name}.")
 
 
+# =========================================================
+# 每日状态快照归档（供看板实现「按状态跃迁告警」）
+# 阈值与 us_macro_dashboard.py 中的 TH 保持严格一致
+# =========================================================
+_TH = {
+    "hy_oas":     {"warn": 350.0,  "crit": 450.0},
+    "hy_d20":     {"warn": 40.0,   "crit": 50.0},
+    "ccc_oas":    {"warn": 1000.0, "crit": 1300.0},
+    "vix_ratio":  {"warn": 1.00,   "crit": 1.10},
+    "erp_pct":    {"warn": 35.0,   "crit": 20.0},
+    "erp_buffer": {"warn": 100.0,  "crit": 40.0},
+    "s5fi":       {"warn": 55.0,   "crit": 40.0},
+    "s5th":       {"warn": 55.0,   "crit": 40.0},
+    "rsp_spy":    {"warn": 0.0,    "crit": -1.0},
+    "aaii":       {"warn": 20.0,   "crit": 30.0},
+}
+_ERP_ANCHORS = [
+    (0.0, 5.0), (0.5, 12.0), (1.0, 22.0), (1.5, 35.0), (2.0, 50.0),
+    (2.5, 62.0), (3.0, 74.0), (3.5, 85.0), (4.0, 92.0),
+]
+_LEVEL_RANK = {"green": 2, "yellow": 1, "red": 0}
+
+
+def _erp_pct(val: float | None) -> float | None:
+    if val is None:
+        return None
+    if val <= _ERP_ANCHORS[0][0]:
+        return 2.0
+    if val >= _ERP_ANCHORS[-1][0]:
+        return 97.0
+    for (x0, y0), (x1, y1) in zip(_ERP_ANCHORS, _ERP_ANCHORS[1:]):
+        if x0 <= val <= x1:
+            return round(y0 + (val - x0) / (x1 - x0) * (y1 - y0), 1)
+    return None
+
+
+def _grade_hi(v, key):
+    if v is None:
+        return "unknown"
+    return "red" if v >= _TH[key]["crit"] else ("yellow" if v >= _TH[key]["warn"] else "green")
+
+
+def _grade_lo(v, key):
+    if v is None:
+        return "unknown"
+    return "green" if v >= _TH[key]["warn"] else ("yellow" if v >= _TH[key]["crit"] else "red")
+
+
+def _worst(*lvs):
+    valid = [lv for lv in lvs if lv in _LEVEL_RANK]
+    return min(valid, key=lambda lv: _LEVEL_RANK[lv]) if valid else "unknown"
+
+
+def _nudge(lv, pct):
+    return "yellow" if (lv == "green" and pct is not None and pct >= 85.0) else lv
+
+
+def update_state_history() -> dict | None:
+    """汇总当日三层与 9 项细项判定，追加写入 state_history.json（按日期去重，保留 400 条）。"""
+    cfg = load_config()
+    proxies = get_proxies(cfg)
+    fred_df = pd.DataFrame()
+    if FRED_ARCHIVE_CSV.exists():
+        try:
+            fred_df = pd.read_csv(FRED_ARCHIVE_CSV, index_col=0, parse_dates=True).sort_index()
+        except Exception:
+            pass
+
+    def _fser(col):
+        if fred_df.empty or col not in fred_df.columns:
+            return None
+        s = fred_df[col].dropna()
+        return s if not s.empty else None
+
+    hy_s = _fser("HY_OAS")
+    ccc_s = _fser("CCC_OAS")
+    vix_s = _fser("VIXCLS")
+    vix3m_s = _fser("VIX3M")
+    dgs10_s = _fser("DGS10")
+    spx_s = _fser("SP500")
+
+    hy_bps = float(hy_s.iloc[-1] * 100.0) if hy_s is not None else None
+    hy_d20 = float((hy_s.iloc[-1] - hy_s.iloc[-21]) * 100.0) if (hy_s is not None and len(hy_s) >= 21) else None
+    hy_pct = float((hy_s <= hy_s.iloc[-1]).mean() * 100.0) if hy_s is not None else None
+
+    ccc_bps = float(ccc_s.iloc[-1] * 100.0) if ccc_s is not None else None
+    ccc_pct = float((ccc_s <= ccc_s.iloc[-1]).mean() * 100.0) if ccc_s is not None else None
+
+    vix_ratio = None
+    if vix_s is not None and vix3m_s is not None and float(vix3m_s.iloc[-1]) > 0:
+        vix_ratio = round(float(vix_s.iloc[-1]) / float(vix3m_s.iloc[-1]), 3)
+
+    # 拉取 RSP / SPY 60 天收盘算相对强度，并顺手补 SPX 最新收盘
+    rsp_spy_dev = None
+    spx_px = float(spx_s.iloc[-1]) if spx_s is not None else None
+    try:
+        tq_kw = {"timeout": 15}
+        if proxies:
+            tq_kw["proxies"] = proxies
+        tq = Ticker(["RSP", "SPY", "^GSPC"], **tq_kw)
+        h = tq.history(period="3mo", interval="1d")
+        if isinstance(h, pd.DataFrame) and not h.empty:
+            h = h.reset_index()
+            if "date" in h.columns:
+                h["date"] = pd.to_datetime(h["date"], utc=True, errors="coerce").dt.tz_localize(None)
+            rsp_sub = h[h["symbol"] == "RSP"].dropna(subset=["close"]).sort_values("date").set_index("date")["close"]
+            spy_sub = h[h["symbol"] == "SPY"].dropna(subset=["close"]).sort_values("date").set_index("date")["close"]
+            ratio = (rsp_sub / spy_sub).dropna()
+            if len(ratio) >= 20:
+                ma20 = float(ratio.tail(20).mean())
+                if ma20 > 0:
+                    rsp_spy_dev = round((float(ratio.iloc[-1]) / ma20 - 1.0) * 100.0, 2)
+            gspc_sub = h[h["symbol"] == "^GSPC"].dropna(subset=["close"]).sort_values("date")
+            if not gspc_sub.empty:
+                spx_px = float(gspc_sub["close"].iloc[-1])
+    except Exception as e:
+        log_msg(f"RSP/SPY/SPX fetch for state_history warning: {e}")
+
+    tnx_val = float(dgs10_s.iloc[-1]) if dgs10_s is not None else None
+    fwd_eps = float(cfg.get("forward_eps") or 0)
+    erp = ((100.0 * fwd_eps / spx_px) - tnx_val) if (spx_px and fwd_eps > 0 and tnx_val is not None) else None
+    erp_p = _erp_pct(erp)
+    erp_buf = round(erp * 100.0, 0) if erp is not None else None
+
+    # 广度样本护栏 (>=90%)
+    m_bd = re.match(r"^(\d+)/(\d+)$", str(cfg.get("breadth_sample_size", "")).strip())
+    bd_ok = bool(m_bd) and (int(m_bd.group(1)) / max(1, int(m_bd.group(2))) >= 0.90)
+    s5fi = float(cfg["s5fi_50d"]) if (bd_ok and cfg.get("s5fi_50d") is not None) else None
+    s5th = float(cfg["s5th_200d"]) if (bd_ok and cfg.get("s5th_200d") is not None) else None
+
+    aaii_sp = (
+        float(cfg["aaii_bullish"]) - float(cfg["aaii_bearish"])
+        if (cfg.get("aaii_bullish") is not None and cfg.get("aaii_bearish") is not None)
+        else None
+    )
+
+    lv_hy = _nudge(_worst(_grade_hi(hy_bps, "hy_oas"), _grade_hi(hy_d20, "hy_d20")), hy_pct)
+    lv_ccc = _nudge(_grade_hi(ccc_bps, "ccc_oas"), ccc_pct)
+    lv_vix = _grade_hi(vix_ratio, "vix_ratio")
+    lv_erp_pct = _grade_lo(erp_p, "erp_pct")
+    lv_erp_buf = _grade_lo(erp_buf, "erp_buffer")
+    lv_brd = _worst(_grade_lo(s5fi, "s5fi"), _grade_lo(s5th, "s5th"))
+    lv_rsp = _grade_lo(rsp_spy_dev, "rsp_spy")
+
+    if spx_px is None or cfg.get("cta_neutral_lvl") is None or cfg.get("cta_sell_lvl") is None:
+        lv_cta = "unknown"
+    elif spx_px >= float(cfg["cta_neutral_lvl"]):
+        lv_cta = "green"
+    elif spx_px > float(cfg["cta_sell_lvl"]):
+        lv_cta = "yellow"
+    else:
+        lv_cta = "red"
+
+    if aaii_sp is None:
+        lv_aaii = "unknown"
+    elif aaii_sp >= _TH["aaii"]["crit"]:
+        lv_aaii = "red"
+    elif aaii_sp >= _TH["aaii"]["warn"]:
+        lv_aaii = "yellow"
+    else:
+        lv_aaii = "green"
+
+    snap_date = str(cfg.get("breadth_as_of") or (datetime.now(timezone.utc) - timedelta(hours=5)).strftime("%Y-%m-%d"))
+    entry = {
+        "date": snap_date,
+        "stress": _worst(lv_hy, lv_ccc, lv_vix),
+        "valuation": _worst(lv_erp_pct, lv_erp_buf),
+        "trend": _worst(lv_brd, lv_rsp, lv_cta, lv_aaii),
+        "items": {
+            "hy": lv_hy,
+            "ccc": lv_ccc,
+            "vix": lv_vix,
+            "erp_pct": lv_erp_pct,
+            "erp_buf": lv_erp_buf,
+            "breadth": lv_brd,
+            "rsp_spy": lv_rsp,
+            "cta": lv_cta,
+            "aaii": lv_aaii,
+        },
+    }
+
+    history = []
+    if STATE_HISTORY_FILE.exists():
+        try:
+            raw = json.loads(STATE_HISTORY_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                history = raw
+        except Exception:
+            history = []
+    history = [h for h in history if isinstance(h, dict) and h.get("date") != snap_date]
+    history.append(entry)
+    history = sorted(history, key=lambda h: str(h.get("date", "")))[-400:]
+    STATE_HISTORY_FILE.write_text(json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    log_msg(
+        f"State history updated ({snap_date}): stress={entry['stress']}, "
+        f"valuation={entry['valuation']}, trend={entry['trend']} (total {len(history)} records)"
+    )
+    return entry
+
+
 if __name__ == "__main__":
     update_sp500_breadth(write_local=True)
     update_fred_archive_if_key_present()
+    update_state_history()
