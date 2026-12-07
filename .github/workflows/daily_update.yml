@@ -48,7 +48,7 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
           ADDED=0
-          for f in macro_config.json sp500_tickers_cache.json breadth_history.json fred_macro_archive.csv; do
+          for f in macro_config.json sp500_tickers_cache.json breadth_history.json state_history.json fred_macro_archive.csv; do
             if [ -f "$f" ]; then
               git add "$f"
               ADDED=$((ADDED + 1))
