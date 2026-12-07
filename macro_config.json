@@ -1,10 +1,10 @@
 {
   "proxy_enabled": false,
   "proxy_url": "",
-  "forward_eps": 419.64,
-  "pe_5y_avg": 19.8,
+  "forward_eps": 423.2,
+  "pe_5y_avg": 19.7,
   "pe_10y_avg": 19.1,
-  "eps_updated": "2026-11-20",
+  "eps_updated": "2026-12-07",
   "s5fi_50d": 64.0,
   "s5th_200d": 60.04,
   "breadth_updated": "2026-12-07",
