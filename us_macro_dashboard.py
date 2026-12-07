@@ -38,6 +38,7 @@ FRED_SERIES = {
     "IG_OAS": "BAMLC0A0CM",     # 投资级企业债 OAS (%)
     "CCC_OAS": "BAMLH0A3HYC",   # CCC及以下垃圾债 OAS (%)
     "DGS10": "DGS10",           # 10Y 美债收盘定盘价 (%)
+    "DGS2": "DGS2",             # 2Y 美债收盘定盘价（货币政策预期锚，%）
     "T10YIE": "T10YIE",         # 10Y 盈亏平衡通胀 (%)
     "DFII10": "DFII10",         # 10Y TIPS 实际利率 (%)
     "VIXCLS": "VIXCLS",         # VIX 收盘价
@@ -773,6 +774,7 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .mini-prob-pill.hot { border-color: rgba(168, 85, 247, 0.55); background: rgba(168, 85, 247, 0.16); }
 .mini-prob-pill.soon { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.14); color: #fcd34d; }
 .mini-prob-pill.urgent { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.15); color: #fca5a5; }
+.mini-prob-pill.cool { border-color: rgba(56, 189, 248, 0.50); background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
 .fomc-strip .ev-main, .cat-strip .ev-main, .cycle-strip .ev-main { font-size: 0.84rem; color: #e2e8f0; }
 .fomc-strip .ev-q, .cat-strip .ev-q, .cycle-strip .ev-q { font-size: 0.72rem; color: #94a3b8; }
 .fomc-strip .ev-num, .cat-strip .ev-num, .cycle-strip .ev-num { font-size: 1.35rem; font-weight: 800; line-height: 1; }
@@ -2879,9 +2881,17 @@ if _vix_s is not None and _vix3m_s is not None:
     if len(_vr_df) >= 21:
         vix_ratio_d20 = round(float(_vr_df.iloc[-1] - _vr_df.iloc[-21]), 2)
 
-# 10Y 收益率与 ERP 近 5 日 / 20 日变化（全用已有 FRED / 行情序列，零新数据源）
+# 10Y / 2Y 收益率与 ERP 近 5 日 / 20 日变化（全用已有 FRED / 行情序列）
 dgs10_d5_bp = _fred_delta_n("DGS10", 5, 100.0)
 dgs10_d20_bp = _fred_delta_n("DGS10", 20, 100.0)
+
+dgs2_val, dgs2_chg, dgs2_dt = latest_fred("DGS2")
+dgs2_d20_bp = _fred_delta_n("DGS2", 20, 100.0)
+if dgs2_val is None and dgs10_fred is not None and curve_2s10s is not None:
+    dgs2_val = round(dgs10_fred - curve_2s10s, 3)
+    dgs2_dt = curve_dt or dgs10_dt
+if dgs2_d20_bp is None and dgs10_d20_bp is not None and curve_d20_bp is not None:
+    dgs2_d20_bp = round(dgs10_d20_bp - curve_d20_bp, 1)
 
 erp_d5_bp = None
 erp_d20_bp = None
@@ -2975,6 +2985,50 @@ def eval_curve_state(curve_series, cur_val):
 
 
 curve_state = eval_curve_state(_fred_series("T10Y2Y"), curve_2s10s)
+
+
+def eval_curve_driver(d10_bp: float | None, d2_bp: float | None) -> dict | None:
+    """
+    基于近 20 日 10Y 与 2Y 的变动方向，拆解收益率曲线驱动形态（熊陡 / 牛陡 / 熊平 / 牛平）：
+      - 变陡 (d10 - d2 >= +5bp)：均值上行(d10+d2>=0) = 熊陡；均值下行 = 牛陡
+      - 变平 (d10 - d2 <= -5bp)：均值上行(d10+d2>=0) = 熊平；均值下行 = 牛平
+    """
+    if d10_bp is None or d2_bp is None:
+        return None
+    spread_chg = d10_bp - d2_bp
+    avg_chg = d10_bp + d2_bp
+    if abs(spread_chg) < 5.0:
+        return {
+            "tag": "形态走平",
+            "cls": "",
+            "desc": "近20日10Y与2Y同步移动（利差变动<5bp），暂无新陡平驱动",
+        }
+    if spread_chg >= 5.0:
+        if avg_chg >= 0:
+            return {
+                "tag": "熊陡",
+                "cls": "urgent",
+                "desc": "10Y领涨变陡：通胀/发债推升长端，易压缩ERP与成长股估值",
+            }
+        return {
+            "tag": "牛陡",
+            "cls": "urgent",
+            "desc": "2Y领跌变陡：市场押注被迫降息，常见于衰退前夜（需警惕）",
+        }
+    if avg_chg >= 0:
+        return {
+            "tag": "熊平",
+            "cls": "soon",
+            "desc": "2Y领涨变平：紧缩/推迟降息预期升温，压制短端流动性",
+        }
+    return {
+        "tag": "牛平",
+        "cls": "cool",
+        "desc": "10Y领跌变平：避险买盘压低长端利率，短期缓和杀估值压力",
+    }
+
+
+curve_driver = eval_curve_driver(dgs10_d20_bp, dgs2_d20_bp)
 
 # RSP / SPY：等权相对强度的 20 日均线偏离
 ratio_df = None
@@ -3899,11 +3953,22 @@ if poly_matched and poly_matched.get("question"):
 else:
     _poly_q = "未匹配到与设定截止日相符的合约，概率置灰（不再默认当低风险）"
 
-# 4) 2s10s 收益率曲线
+# 4) 2s10s 收益率曲线 + 2Y 锚 + 陡平驱动形态（熊陡/牛陡/熊平/牛平）
 _cyc_col = LEVEL_HEX.get(curve_state["level"], "#64748b")
 _cyc_val = _fmt(curve_2s10s, "%", 2, sign=True)
-_cyc_d20 = f"Δ20d {curve_d20_bp:+.0f}bp" if curve_d20_bp is not None else ""
-_cyc_sub = curve_state["detail"] + (f" · {_cyc_d20}" if _cyc_d20 else "")
+_dgs2_txt = f"{dgs2_val:.2f}%" if dgs2_val is not None else "N/A"
+_rate_d20_parts = []
+if dgs10_d20_bp is not None:
+    _rate_d20_parts.append(f"10Y Δ20d {dgs10_d20_bp:+.0f}bp")
+if dgs2_d20_bp is not None:
+    _rate_d20_parts.append(f"2Y Δ20d {dgs2_d20_bp:+.0f}bp")
+_cyc_sub = curve_state["detail"] + (f" · {' / '.join(_rate_d20_parts)}" if _rate_d20_parts else "")
+if curve_driver:
+    _drv_pill = f'<span class="mini-prob-pill {curve_driver["cls"]}" style="margin-left:6px;"><b>{curve_driver["tag"]}</b></span>'
+    _drv_explain_html = f'<div class="ev-q" style="margin-top:3px;color:#cbd5e1;"><b>{curve_driver["tag"]}</b>：{curve_driver["desc"]}</div>'
+else:
+    _drv_pill = ""
+    _drv_explain_html = ""
 
 st.markdown(
     f'<div class="event-cycle-grid">'
@@ -3947,14 +4012,17 @@ st.markdown(
     f'<div class="ev-q">距截止天数</div></div>'
     f'</div></div>'
 
-    # Card 4: 2s10s Yield Curve
+    # Card 4: 2s10s Yield Curve + 2Y + Regime Driver
     f'<div class="cycle-strip" style="--cyc-color:{_cyc_col};">'
     f'<div class="strip-body">'
     f'<span class="cy-tag">宏观周期背景 · 2s10s 状态机（不投票）</span>'
-    f'<div class="ev-main" style="margin-top:5px;"><b>2s10s 收益率曲线</b> · <b style="color:{_cyc_col};">{curve_state["stage"]}</b></div>'
+    f'<div class="ev-main" style="margin-top:5px;"><b>2s10s 收益率曲线</b> · <b style="color:{_cyc_col};">{curve_state["stage"]}</b>{_drv_pill}</div>'
+    f'{_drv_explain_html}'
     f'<div class="ev-q" style="margin-top:2px;">{_cyc_sub}</div>'
     f'</div>'
     f'<div class="strip-metrics">'
+    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:#7dd3fc;">{_dgs2_txt}</div>'
+    f'<div class="ev-q">2Y 美债 · {_fmt_mmdd(dgs2_dt)}</div></div>'
     f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{_cyc_col};">{_cyc_val}</div>'
     f'<div class="ev-q">T10Y2Y · {_fmt_mmdd(curve_dt)}</div></div>'
     f'</div></div>'
@@ -4118,11 +4186,25 @@ with row1_l:
             unsafe_allow_html=True,
         )
 
-        st.caption("🎛️ **What-If 估值压力测试**：拖动 10Y 美债利率或目标 ERP，实时测算标普 500 合理点位")
+        default_tnx = float(min(max(round(tnx_yield, 2), 3.0), 6.5)) if tnx_yield is not None else 4.50
+        default_erp = float(min(max(round(erp, 2), -0.5), 3.0)) if erp is not None else 0.50
+        if "whatif_tnx" not in st.session_state:
+            st.session_state["whatif_tnx"] = default_tnx
+        if "whatif_erp" not in st.session_state:
+            st.session_state["whatif_erp"] = default_erp
+
+        wc_l, wc_r = st.columns([3.2, 1.1])
+        wc_l.caption(
+            f"🎛️ **What-If 估值压力测试**（当前实时锚：10Y `{default_tnx:.2f}%` / ERP `{default_erp:+.2f}%`）"
+        )
+        if wc_r.button("↺ 重置为当前值", key="btn_reset_whatif", width="stretch"):
+            st.session_state["whatif_tnx"] = default_tnx
+            st.session_state["whatif_erp"] = default_erp
+            st.rerun()
+
         sc1, sc2 = st.columns(2)
-        default_tnx = float(min(max(round(tnx_yield, 2), 3.0), 6.5)) if tnx_yield else 4.5
-        sim_tnx = sc1.slider("假设 10Y 美债收益率 (%)", 3.0, 6.5, default_tnx, 0.05)
-        sim_erp = sc2.slider("假设目标 ERP 补偿 (%)", -0.5, 3.0, 0.5, 0.1)
+        sim_tnx = sc1.slider("假设 10Y 美债收益率 (%)", 3.00, 6.50, step=0.01, key="whatif_tnx")
+        sim_erp = sc2.slider("假设目标 ERP 补偿 (%)", -0.50, 3.00, step=0.05, key="whatif_erp")
         implied_ey = sim_tnx + sim_erp
         implied_pe = 100.0 / implied_ey if implied_ey > 0 else 0
         implied_spx = cfg["forward_eps"] * implied_pe
