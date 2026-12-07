@@ -17,6 +17,12 @@ BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "macro_config.json"
 FRED_ARCHIVE_CSV = BASE_DIR / "fred_macro_archive.csv"
 TICKER_CACHE_FILE = BASE_DIR / "sp500_tickers_cache.json"
+# 广度历史序列：供看板做「指数新高 vs 广度未新高」顶背离检测
+BREADTH_HISTORY_FILE = BASE_DIR / "breadth_history.json"
+
+# 最小有效样本占比：90%。Yahoo 日常会因代码变更/拆股/单批限流丢掉几只，
+# 门槛设到 495 会让定时任务大概率天天空转，450/500 是实战与准确性的折中。
+MIN_VALID_RATIO = 0.90
 
 CSV_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
 WIKI_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
@@ -29,6 +35,9 @@ FRED_SERIES = {
     "T10YIE": "T10YIE",
     "DFII10": "DFII10",
     "VIXCLS": "VIXCLS",
+    # 新增：期限利差（宏观周期领先量）与 3M VIX（VIX 期限结构分母）
+    "T10Y2Y": "T10Y2Y",
+    "VIX3M": "VXVCLS",
 }
 
 
@@ -168,6 +177,9 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
     chunks = [tickers[i : i + chunk_size] for i in range(0, len(tickers), chunk_size)]
 
     above_50 = valid_50 = above_200 = valid_200 = 0
+    # 记录「最后一根日线」的日期：这才是数据的 as-of 日，
+    # 不能拿「计算当天」冒充（美国假日跑任务时数值不变但时间戳会变新）。
+    latest_bar_date = None
     log_msg(f"Computing S&P 500 breadth for {len(tickers)} tickers ({len(chunks)} batches)...")
 
     for idx, chunk in enumerate(chunks, start=1):
@@ -194,6 +206,14 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
             if n < 50:
                 continue
 
+            if "date" in grp.columns:
+                try:
+                    bar_d = pd.Timestamp(grp["date"].iloc[-1]).normalize()
+                    if latest_bar_date is None or bar_d > latest_bar_date:
+                        latest_bar_date = bar_d
+                except Exception:
+                    pass
+
             latest = float(closes.iloc[-1])
             ma50 = float(closes.tail(50).mean())
             valid_50 += 1
@@ -206,8 +226,13 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
                 if latest > ma200:
                     above_200 += 1
 
-    if valid_50 < 350 or valid_200 < 350:
-        raise RuntimeError(f"Valid stock count too low (50D={valid_50}, 200D={valid_200}).")
+    # 90% 样本门槛：低于此说明抓取大面积失败，宁可不更新也不要出有偏的数
+    min_required = int(len(tickers) * MIN_VALID_RATIO)
+    if valid_50 < min_required or valid_200 < min_required:
+        raise RuntimeError(
+            f"Valid stock count too low (50D={valid_50}, 200D={valid_200}, "
+            f"required>={min_required}/{len(tickers)})."
+        )
 
     pct_50 = round(above_50 / valid_50 * 100.0, 2)
     pct_200 = round(above_200 / valid_200 * 100.0, 2)
@@ -215,6 +240,10 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
     now_bj = datetime.now(timezone.utc) + timedelta(hours=8)
     today_str = now_bj.strftime("%Y-%m-%d")
     ts_str = now_bj.strftime("%Y-%m-%d %H:%M")
+    # 数据 as-of：优先用最后一根日线的日期，取不到才退回计算日
+    as_of_str = latest_bar_date.strftime("%Y-%m-%d") if latest_bar_date is not None else today_str
+    missing_n = max(0, len(tickers) - valid_50)
+    missing_label = f"缺 {missing_n} 只" if missing_n else "全覆盖"
 
     if write_local:
         latest_cfg = load_config()
@@ -222,12 +251,30 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
         latest_cfg["s5th_200d"] = pct_200
         latest_cfg["breadth_updated"] = today_str
         latest_cfg["breadth_updated_ts"] = ts_str
+        latest_cfg["breadth_as_of"] = as_of_str
         latest_cfg["breadth_sample_size"] = f"{valid_50}/{len(tickers)}"
+        latest_cfg["breadth_missing"] = missing_label
         latest_cfg["proxy_enabled"] = False
         latest_cfg["proxy_url"] = ""
         tmp_file = CONFIG_FILE.with_suffix(".json.tmp")
         tmp_file.write_text(json.dumps(latest_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp_file.replace(CONFIG_FILE)
+
+    # 追加广度历史（供看板做顶背离检测），按 as_of 去重、保留最近 400 条
+    try:
+        history = []
+        if BREADTH_HISTORY_FILE.exists():
+            history = json.loads(BREADTH_HISTORY_FILE.read_text(encoding="utf-8"))
+            if not isinstance(history, list):
+                history = []
+        history = [h for h in history if isinstance(h, dict) and h.get("date") != as_of_str]
+        history.append({"date": as_of_str, "s5fi": pct_50, "s5th": pct_200})
+        history = sorted(history, key=lambda h: str(h.get("date", "")))[-400:]
+        BREADTH_HISTORY_FILE.write_text(
+            json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    except Exception as exc:
+        log_msg(f"breadth_history write skipped: {exc}")
 
     res = {
         "s5fi_50d": pct_50,
@@ -235,10 +282,15 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
         "valid_50": valid_50,
         "valid_200": valid_200,
         "total_tickers": len(tickers),
+        "missing": missing_n,
+        "as_of": as_of_str,
         "updated_date": today_str,
         "updated_ts": ts_str,
     }
-    log_msg(f"Breadth updated: S5FI={pct_50}%, S5TH={pct_200}%, samples={valid_50}/{len(tickers)}")
+    log_msg(
+        f"Breadth updated: S5FI={pct_50}%, S5TH={pct_200}%, "
+        f"samples={valid_50}/{len(tickers)} ({missing_label}), as_of={as_of_str}"
+    )
     return res
 
 
