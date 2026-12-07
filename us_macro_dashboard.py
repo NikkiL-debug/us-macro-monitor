@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -1135,17 +1136,7 @@ def get_proxies(enabled: bool, proxy_url: str) -> dict | None:
 
 
 def make_session(proxies: dict | None) -> requests.Session:
-    s = requests.Session()
-    s.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-    if proxies:
-        s.proxies.update(proxies)
-    return s
-
-
-# =========================================================
-# 4. 全自动实时数据抓取层（多通道云端防断流架构，无 st UI 闭包）
-# =========================================================
-def _make_browser_session(proxies: dict | None) -> requests.Session:
+    """统一浏览器伪装 Session（Yahoo / FRED / Polymarket 共用，避免多套请求头失步）"""
     s = requests.Session()
     s.headers.update(
         {
@@ -1163,14 +1154,24 @@ def _make_browser_session(proxies: dict | None) -> requests.Session:
     return s
 
 
+# =========================================================
+# 4. 全自动实时数据抓取层（多通道云端防断流架构，无 st UI 闭包）
+# =========================================================
+
+
 def _fetch_yahoo_v8_chart_single(session: requests.Session, sym: str) -> tuple[dict | None, pd.DataFrame | None]:
     """直连 Yahoo v8 Chart 接口（免 crumb 校验，一次拉取实时价 + 6 个月日线，云端极稳）"""
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         url = f"https://{host}/v8/finance/chart/{sym}"
         try:
-            r = session.get(url, params={"range": "6mo", "interval": "1d"}, timeout=12)
+            r = session.get(url, params={"range": "6mo", "interval": "1d"}, timeout=6)
+            if r.status_code == 429:
+                # 429 限流时两台域名共享配额，直接跳出省一半空等时间
+                break
             if r.status_code != 200:
-                continue
+                if r.status_code >= 500:
+                    continue
+                break
             payload = r.json()
             results = (payload.get("chart") or {}).get("result") or []
             if not results:
@@ -1239,7 +1240,7 @@ def _fetch_stooq_single(session: requests.Session, sym: str) -> tuple[dict | Non
     if not stooq_sym:
         return None, None
     try:
-        r = session.get("https://stooq.com/q/d/l/", params={"s": stooq_sym, "i": "d"}, timeout=12)
+        r = session.get("https://stooq.com/q/d/l/", params={"s": stooq_sym, "i": "d"}, timeout=6)
         if r.status_code != 200 or "Date,Open" not in r.text:
             return None, None
         import io as _io
@@ -1268,7 +1269,7 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
     # ^VIX3M 用于 VIX 期限结构（VIX/VIX3M）；若 Yahoo 缺该符号会回退到 FRED VIX3M
     symbols = ["^GSPC", "^TNX", "RSP", "SPY", "DBMF", "^VIX", "^VIX3M"]
     proxies = get_proxies(proxy_enabled, proxy_url)
-    session = _make_browser_session(proxies)
+    session = make_session(proxies)
     quotes = {}
     history_map = {}
     errors = []
@@ -1285,7 +1286,7 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
     missing_syms = [s for s in symbols if s not in quotes or s not in history_map]
     if missing_syms:
         try:
-            tq_kwargs = {"timeout": 15}
+            tq_kwargs = {"timeout": 10}
             if proxies:
                 tq_kwargs["proxies"] = proxies
             tq = Ticker(missing_syms, **tq_kwargs)
@@ -1354,7 +1355,7 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
 def fetch_fred_and_archive(api_key: str, proxy_enabled: bool, proxy_url: str) -> dict:
     """三层 FRED 引擎：官方 JSON API -> 官方免 Key CSV (fredgraph.csv) -> 本地/仓库归档 CSV"""
     proxies = get_proxies(proxy_enabled, proxy_url)
-    session = _make_browser_session(proxies)
+    session = make_session(proxies)
     series_frames = []
     errors = []
 
@@ -1375,7 +1376,7 @@ def fetch_fred_and_archive(api_key: str, proxy_enabled: bool, proxy_url: str) ->
                         "file_type": "json",
                         "observation_start": start_date,
                     },
-                    timeout=15,
+                    timeout=10,
                 )
                 resp.raise_for_status()
                 obs = resp.json().get("observations", [])
@@ -1396,7 +1397,7 @@ def fetch_fred_and_archive(api_key: str, proxy_enabled: bool, proxy_url: str) ->
                 csv_resp = session.get(
                     "https://fred.stlouisfed.org/graph/fredgraph.csv",
                     params={"id": series_id, "cosd": start_date},
-                    timeout=15,
+                    timeout=10,
                 )
                 csv_resp.raise_for_status()
                 raw_csv = pd.read_csv(_io.StringIO(csv_resp.text))
@@ -1577,13 +1578,13 @@ def fetch_polymarket_shutdown(
         clean_slug = _clean_slug(slug)
 
         if clean_slug:
-            r = session.get(events_url, params={"slug": clean_slug}, timeout=15)
+            r = session.get(events_url, params={"slug": clean_slug}, timeout=5)
             r.raise_for_status()
             data = r.json()
             events = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
         else:
             try:
-                r = session.get(search_url, params={"q": "government shutdown"}, timeout=15)
+                r = session.get(search_url, params={"q": "government shutdown"}, timeout=5)
                 r.raise_for_status()
                 s_data = r.json()
                 raw_evs = s_data.get("events", []) if isinstance(s_data, dict) else []
@@ -1603,7 +1604,7 @@ def fetch_polymarket_shutdown(
                     {"active": "true", "closed": "false", "limit": 100},
                 ):
                     try:
-                        r = session.get(events_url, params=params, timeout=15)
+                        r = session.get(events_url, params=params, timeout=5)
                         r.raise_for_status()
                         all_events = r.json()
                         if isinstance(all_events, list):
@@ -1772,6 +1773,12 @@ def get_upcoming_macro_events(ny_date: date) -> dict:
     nfp = _next_from_schedule(NFP_SCHEDULE, ny_date, "非农 NFP", "美东 08:30 发布")
     opex = _next_opex(ny_date)
 
+    # 日历耗尽断言：未来 120 天内必须能找到下一场 FOMC / CPI / 非农，否则顶部告警防静默消失
+    calendar_warnings = []
+    for _nm, _ev in (("FOMC", fomc), ("CPI", cpi), ("非农 NFP", nfp)):
+        if _ev is None or _ev["days_left"] > 120:
+            calendar_warnings.append(_nm)
+
     catalysts = [c for c in (cpi, nfp, opex) if c is not None]
     catalysts.sort(key=lambda x: x["days_left"])
     nearest = catalysts[0] if catalysts else None
@@ -1782,6 +1789,7 @@ def get_upcoming_macro_events(ny_date: date) -> dict:
         "opex": opex,
         "catalysts": catalysts,
         "nearest": nearest,
+        "calendar_warnings": calendar_warnings,
     }
 
 
@@ -1871,7 +1879,7 @@ def fetch_polymarket_fomc(
         target_mon = _MONTH_NAMES_EN.get(target_dt.month, "") if target_dt else ""
 
         if clean_slug:
-            r = session.get(events_url, params={"slug": clean_slug}, timeout=15)
+            r = session.get(events_url, params={"slug": clean_slug}, timeout=5)
             r.raise_for_status()
             data = r.json()
             events = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
@@ -1879,7 +1887,7 @@ def fetch_polymarket_fomc(
             queries = [f"Fed decision in {target_mon}" if target_mon else "Fed decision", "Fed interest rate"]
             for q in queries:
                 try:
-                    r = session.get(search_url, params={"q": q}, timeout=15)
+                    r = session.get(search_url, params={"q": q}, timeout=5)
                     r.raise_for_status()
                     s_data = r.json()
                     raw_evs = s_data.get("events", []) if isinstance(s_data, dict) else []
@@ -1901,7 +1909,7 @@ def fetch_polymarket_fomc(
                     r = session.get(
                         events_url,
                         params={"active": "true", "closed": "false", "order": "volume24hr", "ascending": "false", "limit": 100},
-                        timeout=15,
+                        timeout=5,
                     )
                     r.raise_for_status()
                     all_evs = r.json()
@@ -1913,15 +1921,30 @@ def fetch_polymarket_fomc(
         if not events:
             return {"event": None, "outcomes": [], "error": f"Polymarket FOMC 抓取失败: {last_err}" if last_err else None}
 
-        # 优先匹配目标议息月份（例如 12 月会议优先匹配含 december 的事件），再按 24h 成交量排序
+        def _ev_end_date(ev: dict) -> date | None:
+            for k in ("endDate", "endDateIso", "end_date_iso"):
+                v = ev.get(k)
+                if v:
+                    d = parse_iso_date(str(v))
+                    if d is not None:
+                        return d
+            return None
+
+        # 优先匹配 endDate 落在目标议息日 ±10 天内的事件，其次匹配月份名与成交量
         def _rank_ev(ev: dict):
             blob = f"{ev.get('title', '')} {ev.get('slug', '')}".lower()
+            end_d = _ev_end_date(ev)
+            date_ok = 1 if (target_dt and end_d and abs((end_d - target_dt).days) <= 10) else 0
             mon_hit = 1 if (target_mon and target_mon in blob) else 0
             dec_hit = 1 if "decision" in blob else 0
-            return (mon_hit, dec_hit, _event_vol(ev))
+            return (date_ok, mon_hit, dec_hit, _event_vol(ev))
 
         events = sorted(events, key=_rank_ev, reverse=True)
         chosen = events[0]
+        # 严格校验会议日期：未手动指定 Slug 且 endDate 偏离目标议息日 >10 天时，宁可置灰不串会议
+        chosen_end = _ev_end_date(chosen)
+        if not clean_slug and target_dt and chosen_end and abs((chosen_end - target_dt).days) > 10:
+            return {"event": None, "outcomes": [], "error": None}
         raw_markets = chosen.get("markets", []) or []
         open_markets = [m for m in raw_markets if not m.get("closed", False)]
         target_markets = open_markets if open_markets else raw_markets
@@ -2372,6 +2395,8 @@ BUF_BANDS = {
 
 # 手动周更数据宽限天数（兼顾感恩节等休刊周；超过此天数自动置灰退出投票）
 MANUAL_MAX_AGE_DAYS = 14
+EPS_WARN_AGE_DAYS = 7
+EPS_MAX_AGE_DAYS = 21
 
 # 归档分位超过此值即「同区间高位」：绝对水平虽未触红线，也不该给绿灯
 PCT_HIGH_TAG = 85.0
@@ -2472,8 +2497,9 @@ LAYER_META = {
     },
 }
 
-# ---- 7.1 数据抓取（带失败熔断，避免数据源挂掉时每次 rerun 卡 60~90 秒）----
+# ---- 7.1 数据抓取（三源并行 + Yahoo/FRED 60s 熔断 + Polymarket 300s 熔断）----
 BREAKER_COOLDOWN = 60
+BREAKER_POLY_COOLDOWN = 300
 
 
 def _breaker_until(key: str) -> float:
@@ -2483,8 +2509,8 @@ def _breaker_until(key: str) -> float:
         return 0.0
 
 
-def _breaker_trip(key: str) -> None:
-    st.session_state[f"_brk_{key}"] = time.time() + BREAKER_COOLDOWN
+def _breaker_trip(key: str, cooldown: int = BREAKER_COOLDOWN) -> None:
+    st.session_state[f"_brk_{key}"] = time.time() + cooldown
 
 
 def _secs_since(ts) -> str:
@@ -2498,59 +2524,109 @@ def _secs_since(ts) -> str:
     return f"{d // 3600} 小时前"
 
 
-with st.spinner("正在连接 Yahoo Finance、FRED 信用数据库与 Polymarket..."):
-    # --- 行情（Yahoo 三层降级）---
-    if time.time() < _breaker_until("yahoo"):
-        cached_mkt = st.session_state.get("_last_mkt") or {"quotes": {}, "history": {}, "errors": []}
-        mkt = {
-            "quotes": cached_mkt.get("quotes", {}),
-            "history": cached_mkt.get("history", {}),
-            "errors": list(cached_mkt.get("errors", [])) + [
-                f"行情接口熔断中（约 {max(0, int(_breaker_until('yahoo') - time.time()))} 秒后重试）；"
-                f"当前显示 {_secs_since(st.session_state.get('_yahoo_ok_ts'))} 抓到的数据"
-            ],
-        }
-    else:
-        mkt = fetch_yahoo_market_data(proxy_enabled, proxy_url)
-        if not mkt["quotes"]:
-            fetch_yahoo_market_data.clear()
-            _breaker_trip("yahoo")
-            cached_mkt = st.session_state.get("_last_mkt") or {"quotes": {}, "history": {}}
+with st.spinner("正在并行连接 Yahoo Finance、FRED 信用数据库与 Polymarket..."):
+    _now_ts = time.time()
+    _run_yahoo = _now_ts >= _breaker_until("yahoo")
+    _run_fred = _now_ts >= _breaker_until("fred")
+    _run_poly = _now_ts >= _breaker_until("poly")
+
+    _futs = {}
+    with ThreadPoolExecutor(max_workers=4) as _ex:
+        if _run_yahoo:
+            _futs["yahoo"] = _ex.submit(fetch_yahoo_market_data, proxy_enabled, proxy_url)
+        if _run_fred:
+            _futs["fred"] = _ex.submit(fetch_fred_and_archive, fred_key, proxy_enabled, proxy_url)
+        if _run_poly:
+            _futs["poly"] = _ex.submit(
+                fetch_polymarket_shutdown,
+                cfg["poly_slug"],
+                proxy_enabled,
+                proxy_url,
+                cfg.get("shutdown_deadline", ""),
+            )
+            _futs["fomc"] = _ex.submit(
+                fetch_polymarket_fomc,
+                cfg.get("fomc_poly_slug", ""),
+                proxy_enabled,
+                proxy_url,
+                next_fomc["date_str"] if next_fomc else "",
+            )
+
+        # --- 行情结果 ---
+        if not _run_yahoo:
+            cached_mkt = st.session_state.get("_last_mkt") or {"quotes": {}, "history": {}, "errors": []}
             mkt = {
                 "quotes": cached_mkt.get("quotes", {}),
                 "history": cached_mkt.get("history", {}),
-                "errors": list(mkt.get("errors", [])) + [
-                    "行情接口本轮全部失败，已熔断 60 秒；"
-                    f"当前显示 {_secs_since(st.session_state.get('_yahoo_ok_ts'))} 的数据"
+                "errors": list(cached_mkt.get("errors", [])) + [
+                    f"行情接口熔断中（约 {max(0, int(_breaker_until('yahoo') - time.time()))} 秒后重试）；"
+                    f"当前显示 {_secs_since(st.session_state.get('_yahoo_ok_ts'))} 抓到的数据"
                 ],
             }
         else:
-            st.session_state["_last_mkt"] = mkt
-            st.session_state["_yahoo_ok_ts"] = time.time()
+            mkt = _futs["yahoo"].result()
+            if not mkt["quotes"]:
+                fetch_yahoo_market_data.clear()
+                _breaker_trip("yahoo", BREAKER_COOLDOWN)
+                cached_mkt = st.session_state.get("_last_mkt") or {"quotes": {}, "history": {}}
+                mkt = {
+                    "quotes": cached_mkt.get("quotes", {}),
+                    "history": cached_mkt.get("history", {}),
+                    "errors": list(mkt.get("errors", [])) + [
+                        "行情接口本轮全部失败，已熔断 60 秒；"
+                        f"当前显示 {_secs_since(st.session_state.get('_yahoo_ok_ts'))} 的数据"
+                    ],
+                }
+            else:
+                st.session_state["_last_mkt"] = mkt
+                st.session_state["_yahoo_ok_ts"] = time.time()
 
-    # --- FRED（官方 API → 免 Key CSV → 本地归档）---
-    if time.time() < _breaker_until("fred"):
-        fred_res = st.session_state.get("_last_fred") or {"df": pd.DataFrame(), "errors": []}
-    else:
-        fred_res = fetch_fred_and_archive(fred_key, proxy_enabled, proxy_url)
-        if fred_res["df"].empty:
-            fetch_fred_and_archive.clear()
-            _breaker_trip("fred")
-            fred_res = st.session_state.get("_last_fred") or fred_res
+        # --- FRED 结果 ---
+        if not _run_fred:
+            fred_res = st.session_state.get("_last_fred") or {"df": pd.DataFrame(), "errors": []}
         else:
-            st.session_state["_last_fred"] = fred_res
-            st.session_state["_fred_ok_ts"] = time.time()
+            fred_res = _futs["fred"].result()
+            if fred_res["df"].empty:
+                fetch_fred_and_archive.clear()
+                _breaker_trip("fred", BREAKER_COOLDOWN)
+                fred_res = st.session_state.get("_last_fred") or fred_res
+            else:
+                st.session_state["_last_fred"] = fred_res
+                st.session_state["_fred_ok_ts"] = time.time()
 
-    # --- Polymarket（停摆 + 下次 FOMC 利率定价）---
-    poly_res = fetch_polymarket_shutdown(
-        cfg["poly_slug"], proxy_enabled, proxy_url, cfg.get("shutdown_deadline", "")
-    )
-    fomc_poly_res = fetch_polymarket_fomc(
-        cfg.get("fomc_poly_slug", ""),
-        proxy_enabled,
-        proxy_url,
-        next_fomc["date_str"] if next_fomc else "",
-    )
+        # --- Polymarket 结果（停摆 + FOMC 共享 300s 熔断，避免不通时反复卡顿）---
+        if not _run_poly:
+            _rem = max(0, int(_breaker_until("poly") - time.time()))
+            _last_p = st.session_state.get("_last_poly") or {"events": [], "matched": None, "error": None}
+            _last_f = st.session_state.get("_last_fomc_poly") or {"event": None, "outcomes": [], "error": None}
+            poly_res = {
+                "events": _last_p.get("events", []),
+                "matched": _last_p.get("matched"),
+                "error": f"Polymarket 熔断中（约 {_rem} 秒后重试）；当前显示 {_secs_since(st.session_state.get('_poly_ok_ts'))} 的数据",
+            }
+            fomc_poly_res = {
+                "event": _last_f.get("event"),
+                "outcomes": _last_f.get("outcomes", []),
+                "error": None,
+            }
+        else:
+            poly_res = _futs["poly"].result()
+            fomc_poly_res = _futs["fomc"].result()
+            _poly_failed = bool(poly_res.get("error") and fomc_poly_res.get("error"))
+            if _poly_failed:
+                fetch_polymarket_shutdown.clear()
+                fetch_polymarket_fomc.clear()
+                _breaker_trip("poly", BREAKER_POLY_COOLDOWN)
+                _last_p = st.session_state.get("_last_poly")
+                _last_f = st.session_state.get("_last_fomc_poly")
+                if _last_p:
+                    poly_res = {**_last_p, "error": f"Polymarket 暂不可达，已熔断 {BREAKER_POLY_COOLDOWN} 秒"}
+                if _last_f:
+                    fomc_poly_res = {**_last_f, "error": None}
+            elif poly_res.get("events") or fomc_poly_res.get("outcomes"):
+                st.session_state["_last_poly"] = poly_res
+                st.session_state["_last_fomc_poly"] = fomc_poly_res
+                st.session_state["_poly_ok_ts"] = time.time()
 
 quotes = mkt["quotes"]
 hist_map = mkt["history"]
@@ -2823,8 +2899,12 @@ def eval_curve_state(curve_series, cur_val):
     min_24m = None
     last_inv_dt = None
     inv_in_24m = False
+    last_inv_all_dt = None
+    last_inv_months_ago = None
+
     if curve_series is not None and not curve_series.empty:
-        cutoff_24m = curve_series.index.max() - pd.Timedelta(days=730)
+        latest_ts = curve_series.index.max()
+        cutoff_24m = latest_ts - pd.Timedelta(days=730)
         recent = curve_series[curve_series.index >= cutoff_24m]
         if not recent.empty:
             min_24m = float(recent.min())
@@ -2832,6 +2912,12 @@ def eval_curve_state(curve_series, cur_val):
             if not inv_rows.empty:
                 inv_in_24m = True
                 last_inv_dt = inv_rows.index[-1].strftime("%Y-%m-%d")
+
+        all_inv = curve_series[curve_series < 0]
+        if not all_inv.empty:
+            last_all_ts = all_inv.index[-1]
+            last_inv_all_dt = last_all_ts.strftime("%Y-%m-%d")
+            last_inv_months_ago = max(1, int(round((latest_ts - last_all_ts).days / 30.4375)))
 
     if cur_val < 0:
         return {
@@ -2847,16 +2933,23 @@ def eval_curve_state(curve_series, cur_val):
             "stage": "再陡化观察期",
             "detail": f"曾倒挂（末次 {last_inv_dt}）· {extra} · 历史衰退常发于陡化后",
         }
+
+    # 区分「多年未倒挂」与「刚出 24M 窗口不久」，直接标出末次倒挂日期与距今月数
+    if last_inv_all_dt and last_inv_months_ago is not None:
+        _no_inv_note = f"近 24M 未倒挂（末次 {last_inv_all_dt}，已 {last_inv_months_ago} 个月）"
+    else:
+        _no_inv_note = "近 24M 未倒挂（归档期内无倒挂）"
+
     if cur_val < TH["curve_2s10s"]["warn"]:
         return {
             "level": "yellow",
             "stage": "趋平观察",
-            "detail": f"近 24M 未倒挂 · 曲线偏平 · as-of {_fmt_mmdd(curve_dt)}",
+            "detail": f"{_no_inv_note} · 曲线偏平 · as-of {_fmt_mmdd(curve_dt)}",
         }
     return {
         "level": "green",
         "stage": "正常陡化",
-        "detail": f"近 24M 未倒挂 · 周期正常 · as-of {_fmt_mmdd(curve_dt)}",
+        "detail": f"{_no_inv_note} · 周期正常 · as-of {_fmt_mmdd(curve_dt)}",
     }
 
 
@@ -2950,8 +3043,10 @@ _aaii_bull_v = _cfg_num(cfg, "aaii_bullish")
 _aaii_bear_v = _cfg_num(cfg, "aaii_bearish")
 aaii_spread = (_aaii_bull_v - _aaii_bear_v) if (_aaii_bull_v is not None and _aaii_bear_v is not None) else None
 
-# 手动数据过期判定（>14 天自动置灰退出投票，避免陈旧手抄数误导）
-eps_expired_hard = freshness["eps"]["days_ago"] > MANUAL_MAX_AGE_DAYS
+# 手动数据过期判定：CTA/AAII 维持 >14 天置灰；EPS 滞后 8–21 天保留判定并标黄提示，>21 天才置灰
+eps_days_ago = freshness["eps"]["days_ago"]
+eps_stale_warn = EPS_WARN_AGE_DAYS < eps_days_ago <= EPS_MAX_AGE_DAYS
+eps_expired_hard = eps_days_ago > EPS_MAX_AGE_DAYS
 aaii_expired_hard = freshness["aaii"]["days_ago"] > MANUAL_MAX_AGE_DAYS
 cta_expired_hard = freshness["cta"]["days_ago"] > MANUAL_MAX_AGE_DAYS
 
@@ -3090,7 +3185,10 @@ items_stress = [
     },
 ]
 
-_eps_tag = f"EPS {_fmt_mmdd(cfg.get('eps_updated'))}" + (" · 过期>14d" if eps_expired_hard else "")
+_eps_tag = f"EPS {_fmt_mmdd(cfg.get('eps_updated'))}" + (
+    " · 过期>21d" if eps_expired_hard
+    else (f' · <span style="color:#fbbf24;font-weight:600;">滞后{eps_days_ago}d</span>' if eps_stale_warn else "")
+)
 _erp_delta = _join_deltas(
     _fmt_dir(erp_d5_bp, "bp", 0, high_is_bad=False, flat_eps=0.5),
     _fmt_dir(erp_d20_bp, "bp", 0, high_is_bad=False, flat_eps=0.5),
@@ -3329,10 +3427,24 @@ current_state_snap = {
 }
 transition_info = detect_state_transitions(state_history, current_state_snap, now_ny.date())
 
-# ---- 7.3b 交易行动条规则映射（把三层形容词直接翻译成可执行的仓位/网格动作）----
+# ---- 7.3b 交易行动条规则映射（区分尾部独走 vs 全面压力 + 补齐 unknown 兜底 + 72h 事件簇）----
 _lv_s = layers["stress"]["level"]
 _lv_v = layers["valuation"]["level"]
 _lv_t = layers["trend"]["level"]
+
+_ccc_hy_ratio = (ccc_bps / hy_bps) if (ccc_bps is not None and hy_bps and hy_bps > 0) else None
+_is_broad_stress = (
+    (hy_bps is not None and hy_bps >= TH["hy_oas"]["crit"])
+    or (hy_d20 is not None and hy_d20 >= TH["hy_d20"]["crit"])
+    or (vix_ratio is not None and vix_ratio >= TH["vix_ratio"]["crit"])
+)
+_is_tail_only_stress = (
+    _lv_s == "red"
+    and (not _is_broad_stress)
+    and (ccc_bps is not None and ccc_bps >= TH["ccc_oas"]["crit"])
+    and (hy_bps is not None and hy_bps < 400.0)
+    and (_ccc_hy_ratio is not None and _ccc_hy_ratio > 3.7)
+)
 
 action_chips = []
 if _lv_s == "green" and _lv_v == "green" and _lv_t == "green":
@@ -3340,10 +3452,20 @@ if _lv_s == "green" and _lv_v == "green" and _lv_t == "green":
     act_headline = "三层共振偏多 → 允许进攻：可加底仓 / 适度使用杠杆"
     act_detail = "信用宽松、赔率尚可且趋势顺畅，属于高胜率进攻窗口。"
     action_chips = [("允许加仓", "act-chip-green"), ("网格正常/加密", "act-chip-green"), ("可用杠杆", "act-chip-green")]
+elif _is_tail_only_stress:
+    act_color = "#f59e0b"
+    act_headline = "尾部独走 → 不对称网格：跌侧放宽至 5%，涨侧维持 3.5%，停备用格、禁杠杆"
+    act_detail = (
+        f"HY ({hy_bps:.0f}bp) 与波动率未全面恶化，仅 CCC ({ccc_bps:.0f}bp，CCC/HY {_ccc_hy_ratio:.2f}x) 独自极端；"
+        "回避信用敏感标的，跌时别接太密、涨时照常减。解除信号：CCC < 1200 且 CCC/HY < 3.2x 恢复对称格距。"
+    )
+    action_chips = [("跌侧放宽 5%", "act-chip-amber"), ("涨侧照常 3.5%", "act-chip-green"), ("停备用格", "act-chip-red"), ("禁加杠杆", "act-chip-red")]
+    if _lv_v == "red":
+        action_chips.append(("赔率极差", "act-chip-red"))
 elif _lv_s == "red":
     act_color = "#ef4444"
-    act_headline = "压力层预警 → 防守优先：网格降密度、停备用格、禁开方向大仓"
-    act_detail = "高收益/CCC 利差或 VIX 期限结构已确认压力，格距建议由 3.5% 放宽至 5–6%，避免单向穿透。"
+    act_headline = "全面压力确认 → 防守优先：网格整体降密度、停备用格、禁开方向大仓"
+    act_detail = "HY 整体利差、20 日动量或 VIX 期限结构已确认全局压力，格距建议由 3.5% 放宽至 5–6%，避免单向穿透。"
     action_chips = [("网格降密度", "act-chip-red"), ("暂停备用格", "act-chip-red"), ("禁加杠杆", "act-chip-red")]
     if _lv_v == "red":
         action_chips.append(("赔率极差", "act-chip-red"))
@@ -3367,6 +3489,16 @@ elif _lv_t == "red":
     act_headline = "趋势转弱 / 触发卖盘 → 减仓防守，暂停逆向加仓"
     act_detail = "广度跌破红线或 SPX 跌破 CTA 减仓位，等待企稳信号或广度进入冰点区再动手。"
     action_chips = [("不加底仓", "act-chip-red"), ("收紧止损", "act-chip-red")]
+elif "unknown" in (_lv_s, _lv_v, _lv_t):
+    act_color = "#f59e0b"
+    _miss_layers = [
+        LAYER_META[k]["cn"]
+        for k, v in (("stress", _lv_s), ("valuation", _lv_v), ("trend", _lv_t))
+        if v == "unknown"
+    ]
+    act_headline = f"{'、'.join(_miss_layers)}数据不足 → 维持敞口但禁用杠杆，先补齐数据再决策"
+    act_detail = "核心维度存在数据缺失或过期，禁止将「看不见」当作「无风险」进行加仓或高频网格操作。"
+    action_chips = [("禁加杠杆", "act-chip-red"), ("敞口不动", "act-chip-amber"), ("待补数据", "act-chip-amber")]
 else:
     act_color = "#3b82f6"
     act_headline = "中性震荡 → 维持核心敞口，控制节奏、高抛低吸做 T"
@@ -3378,11 +3510,22 @@ if n_unknown >= 2:
     _act_cautions.append(f"{n_unknown} 项指标缺失")
 if spx_stale:
     _act_cautions.append(f"SPX 滞后 {spx_lag} 个交易日（{_src_label(spx_src, spx_asof)}）")
-if next_fomc and 0 <= next_fomc["days_left"] <= 2:
-    _act_cautions.append(f"距 FOMC 利率决议仅 {next_fomc['days_left']} 天（美东 14:00），警惕利率与成长股大幅波动")
-_near_cat = macro_events.get("nearest")
-if _near_cat and _near_cat["kind"] in ("CPI", "非农 NFP") and 0 <= _near_cat["days_left"] <= 1:
-    _act_cautions.append(f"距 {_near_cat['label']} 发布仅 {_near_cat['days_left']} 天（美东 08:30），短线网格注意避开数据跳空")
+
+# 72h 事件簇检测：3 日内 ≥2 个 A 级事件（FOMC / CPI / 非农）提前预警
+_a_events = [e for e in (macro_events.get("fomc"), macro_events.get("cpi"), macro_events.get("nfp")) if e is not None]
+_cluster_72h = [e for e in _a_events if 0 <= e["days_left"] <= 3]
+if len(_cluster_72h) >= 2:
+    _cl_names = "+".join(e["kind"] for e in sorted(_cluster_72h, key=lambda x: x["days_left"]))
+    _act_cautions.append(
+        f"3 日内密集 {len(_cluster_72h)} 个 A 级事件（{_cl_names}）→ 会前不买短到期买方期权（防 IV 崩塌），事件当日与次日暂停新增低吸格、卖格照常"
+    )
+else:
+    if next_fomc and 0 <= next_fomc["days_left"] <= 2:
+        _act_cautions.append(f"距 FOMC 利率决议仅 {next_fomc['days_left']} 天（美东 14:00），警惕利率与成长股大幅波动")
+    _near_cat = macro_events.get("nearest")
+    if _near_cat and _near_cat["kind"] in ("CPI", "非农 NFP") and 0 <= _near_cat["days_left"] <= 1:
+        _act_cautions.append(f"距 {_near_cat['label']} 发布仅 {_near_cat['days_left']} 天（美东 08:30），短线网格注意避开数据跳空")
+
 if shutdown_days_left is not None and 0 <= shutdown_days_left <= 3:
     _act_cautions.append(f"距停摆截止仅 {shutdown_days_left} 天，慎开高杠杆短线期权")
 if _act_cautions:
@@ -3574,10 +3717,13 @@ else:
         unsafe_allow_html=True,
     )
 
-# 数据质量提示：unknown ≥ 2 或某层无有效样本，或核心行情已降级滞后时明确提醒
+# 数据质量提示：unknown ≥ 2、某层无有效样本、核心行情滞后或催化日历耗尽时明确提醒
 _layer_empty = [LAYER_META[k]["cn"] for k in layers if layers[k]["valid"] == 0]
-if n_unknown >= 2 or _layer_empty or spx_stale:
+_cal_warns = macro_events.get("calendar_warnings") or []
+if n_unknown >= 2 or _layer_empty or spx_stale or _cal_warns:
     _warns = []
+    if _cal_warns:
+        _warns.append(f"宏观催化日历已耗尽（{'、'.join(_cal_warns)} 未来 120 天无排期），请更新年度日历表。")
     if n_unknown >= 2 or _layer_empty:
         _detail = "、".join(unknown_names) if unknown_names else "全部指标"
         _w = f"共 {n_unknown} 项指标缺失或过期（{_detail}），已置灰且不计入分层判定。"
