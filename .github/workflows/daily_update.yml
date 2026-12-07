@@ -15,6 +15,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 需要完整历史，pull --rebase 才能正常工作
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -31,10 +34,88 @@ jobs:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python auto_update_breadth.py
 
+      # ------------------------------------------------------------------
+      # 关键修复：
+      # 旧写法 `git add a b c || true` 在任一文件不存在时会整体失败、
+      # 一个文件都不 stage；随后 `git diff --staged --quiet` 返回 0，
+      # 于是跳过 commit、步骤返回 0、workflow 显示绿色 —— 广度永远写不回去。
+      # 现在逐个 test -f 后再 add，并区分「无变化」与「无可提交文件」。
+      # ------------------------------------------------------------------
       - name: Commit updated data back to repository
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add macro_config.json sp500_tickers_cache.json fred_macro_archive.csv || true
-          git diff --staged --quiet || git commit -m "chore: auto-update S&P 500 breadth & FRED archive"
-          git push
+
+          ADDED=0
+          for f in macro_config.json sp500_tickers_cache.json breadth_history.json fred_macro_archive.csv; do
+            if [ -f "$f" ]; then
+              git add "$f"
+              ADDED=$((ADDED + 1))
+            else
+              echo "::warning::跳过不存在的文件: $f"
+            fi
+          done
+
+          if [ "$ADDED" -eq 0 ]; then
+            echo "::error::没有任何可提交的数据文件，数据抓取环节可能整体失败"
+            exit 1
+          fi
+
+          if git diff --staged --quiet; then
+            echo "数据无变化，跳过提交"
+            exit 0
+          fi
+
+          git commit -m "chore: auto-update S&P 500 breadth & FRED archive"
+
+          # 与管理员网页保存并发时远端可能已前移，需要 rebase 后重试
+          for i in 1 2 3; do
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "push 成功（第 ${i} 次尝试）"
+              break
+            fi
+            echo "::warning::push 失败，第 ${i} 次重试"
+            if [ "$i" -eq 3 ]; then
+              echo "::error::push 连续三次失败，请人工检查分支保护或并发冲突"
+              exit 1
+            fi
+            sleep $((i * 3))
+          done
+
+      # 兜底校验：确认远端 macro_config.json 真的带回了本轮广度字段，
+      # 防止「提交成功但内容没更新」这类静默问题再次出现。
+      - name: Verify breadth fields actually landed on remote
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git fetch origin "$BRANCH" --depth=1 || true
+          python - <<'PY'
+          import json, os, subprocess, sys
+
+          branch = os.environ.get("BRANCH", "main")
+          res = subprocess.run(
+              ["git", "show", f"origin/{branch}:macro_config.json"],
+              capture_output=True, text=True,
+          )
+          if res.returncode != 0:
+              print("::error::macro_config.json 不在远端分支中")
+              sys.exit(1)
+
+          try:
+              cfg = json.loads(res.stdout)
+          except Exception as exc:
+              print(f"::error::远端 macro_config.json 无法解析: {exc}")
+              sys.exit(1)
+
+          required = ("s5fi_50d", "s5th_200d", "breadth_as_of", "breadth_updated_ts")
+          missing = [k for k in required if k not in cfg]
+          if missing:
+              print(f"::error::远端 macro_config.json 缺少字段: {missing}")
+              sys.exit(1)
+
+          snapshot = {k: cfg[k] for k in required if k != "breadth_updated_ts"}
+          print("远端校验通过:", snapshot)
+          PY
