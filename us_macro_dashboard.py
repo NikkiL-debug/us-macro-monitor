@@ -594,7 +594,14 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .led-grey, .led-unknown { background: #64748b; box-shadow: 0 0 8px rgba(100, 116, 139, 0.55); }
 .pill-grey { background: rgba(100, 116, 139, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.45); }
 
-.layer-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; }
+.layer-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; overflow: visible; }
+/* 预防性放开：Streamlit 的 markdown 容器可能因表格横向滚动而形成裁剪盒，
+   会把绝对定位的气泡切掉。凡是装了 .layer-grid 的容器一律放行（无害）。 */
+div[data-testid="stMarkdownContainer"]:has(.layer-grid),
+div[data-testid="stMarkdown"]:has(.layer-grid),
+div[data-testid="stVerticalBlock"] > div:has(.layer-grid) {
+    overflow: visible !important;
+}
 @media (max-width: 1180px) { .layer-grid { grid-template-columns: 1fr; } }
 .layer-card {
     background: linear-gradient(180deg, #10182b 0%, #0b1120 100%);
@@ -602,11 +609,15 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
     border-radius: 12px;
     padding: 12px 14px;
     position: relative;
-    overflow: hidden;
+    /* 原来是 hidden —— 会把 .tip 的悬停气泡整块裁掉。改为 visible，
+       顶部高光条（::before）补圆角，避免在卡片圆角处露出直角。 */
+    overflow: visible;
 }
+.layer-card:hover { z-index: 30; }
 .layer-card::before {
     content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
     background: var(--layer-accent, #3b82f6); opacity: 0.9;
+    border-radius: 12px 12px 0 0;
 }
 .layer-name {
     font-size: 0.73rem; font-weight: 700; color: #94a3b8;
@@ -634,6 +645,47 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .layer-item .li-note {
     color: #94a3b8; font-size: 0.70rem; font-weight: 400;
     padding-left: 15px; line-height: 1.35;
+}
+/* ---- 指标悬停释义（纯 CSS，零 JS，0 延迟）----
+   结构：<span class="tip"><span class="tip-i">?</span><span class="tip-b">富文本</span></span>
+   用真实子元素而非 ::after + attr()：可以加粗关键词、写多行，且不受伪元素渲染差异影响。
+   依赖 .layer-card{overflow:visible}（气泡要溢出卡片边界）。 */
+.tip { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+.tip-i {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 13px; height: 13px; border-radius: 50%;
+    border: 1px solid rgba(148, 163, 184, 0.42);
+    color: #94a3b8; font-size: 0.56rem; font-weight: 700; line-height: 1;
+    cursor: help;
+    transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.li-name:hover .tip-i {
+    border-color: #60a5fa; color: #bfdbfe; background: rgba(59, 130, 246, 0.20);
+}
+.tip-b {
+    /* 向下展开：指标行多在卡片上部，向上展开时卡片一贴到视口顶部就会被裁掉标题行；
+       向下展开则在"贴顶"场景下始终完整，代价是遮住同卡片后续行（点击无关，可接受）。 */
+    position: absolute; left: -12px; top: calc(100% + 9px);
+    width: 274px; z-index: 70;
+    background: #070d18; color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.38);
+    border-radius: 8px; padding: 9px 11px;
+    font-size: 0.72rem; font-weight: 500; line-height: 1.56;
+    text-align: left; letter-spacing: 0;
+    white-space: normal; word-break: break-word;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.66);
+    /* 用 display 切换而不是 opacity：深色气泡 + 深色页面，0.13s 过渡期内几乎不可见，
+       且截图/快速扫视都会漏掉；display 切换零延迟必定可见，入场动画交给 keyframes。 */
+    display: none;
+    pointer-events: none;
+}
+.tip-b b { color: #f8fafc; font-weight: 700; }
+.tip-b .tb-k { color: #93c5fd; font-weight: 700; }
+.li-name:hover .tip-b,
+.tip:hover .tip-b { display: block; animation: tipIn 0.13s ease-out; }
+@keyframes tipIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to   { opacity: 1; transform: translateY(0); }
 }
 
 .event-strip {
@@ -703,32 +755,120 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 
 /* ============ v3.1 新增：交易行动条 / 事件+周期双栏 / 滞后态 ============ */
 .action-bar {
-    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-    background: linear-gradient(90deg, rgba(16, 24, 42, 0.96) 0%, rgba(15, 23, 42, 0.90) 100%);
+    /* 视觉容器。真正的 sticky 挂在它的 Streamlit 外层 element-container 上（见下条），
+       因为 markdown 容器高度 = 内容高度，元素自身 sticky 没有活动空间。
+       紧凑化：detail 折叠成「依据」气泡（absolute 浮层，不撑高 sticky 条），
+       常驻高度压到单行 ≈ 44px，避免在矮窗口里吃掉 20% 屏高。 */
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    /* 不透明背景：sticky 时下方内容会从半透明背景里透出来，必须做实 */
+    background: linear-gradient(90deg, #0d1626 0%, #0c1422 100%);
     border: 1px solid rgba(148, 163, 184, 0.22);
     border-left: 4px solid var(--act-color, #f59e0b);
-    border-radius: 12px;
-    padding: 12px 16px;
-    margin-bottom: 12px;
+    border-radius: 10px;
+    padding: 6px 12px;
+    margin-bottom: 8px;
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30);
 }
-.act-left { display: flex; flex-direction: column; gap: 4px; }
+.act-left { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; min-width: 0; }
 .act-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .act-tag {
-    font-size: 0.69rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
-    padding: 2px 8px; border-radius: 4px;
-    background: rgba(59, 130, 246, 0.22); color: #93c5fd;
+    font-size: 0.60rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
+    padding: 2px 6px; border-radius: 4px;
+    background: rgba(59, 130, 246, 0.22); color: #93c5fd; white-space: nowrap;
 }
-.act-title { font-size: 1.02rem; font-weight: 800; color: #f8fafc; }
-.act-sub { font-size: 0.78rem; color: #cbd5e1; line-height: 1.45; }
-.act-chips { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.act-title { font-size: 0.92rem; font-weight: 800; color: #f8fafc; line-height: 1.3; }
+.act-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .act-chip {
-    font-size: 0.73rem; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+    font-size: 0.70rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
     background: rgba(6, 9, 19, 0.65); border: 1px solid rgba(148, 163, 184, 0.28); color: #e2e8f0;
+    white-space: nowrap;
+}
+/* 「依据 / 提示」可折叠浮层：默认收起，展开时 absolute 悬浮，不改变 sticky 条高度 */
+.act-more { position: relative; display: inline-flex; }
+.act-more > summary {
+    list-style: none; cursor: pointer; white-space: nowrap;
+    font-size: 0.70rem; font-weight: 700; padding: 2px 9px; border-radius: 999px;
+    background: rgba(59, 130, 246, 0.16); border: 1px solid rgba(59, 130, 246, 0.42); color: #93c5fd;
+    transition: background 0.12s ease;
+}
+.act-more > summary::-webkit-details-marker { display: none; }
+.act-more > summary::marker { content: ""; }
+.act-more > summary:hover { background: rgba(59, 130, 246, 0.30); }
+.act-more[open] > summary { background: rgba(59, 130, 246, 0.34); color: #bfdbfe; }
+.act-sub {
+    position: absolute; right: 0; top: calc(100% + 7px);
+    width: min(460px, 80vw); z-index: 965;
+    background: #0a1220; border: 1px solid rgba(148, 163, 184, 0.34);
+    border-radius: 8px; padding: 9px 11px;
+    font-size: 0.74rem; color: #cbd5e1; line-height: 1.55;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.60);
 }
 .act-chip-red { border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; background: rgba(239, 68, 68, 0.14); }
 .act-chip-amber { border-color: rgba(245, 158, 11, 0.55); color: #fcd34d; background: rgba(245, 158, 11, 0.14); }
 .act-chip-green { border-color: rgba(16, 185, 129, 0.55); color: #6ee7b7; background: rgba(16, 185, 129, 0.14); }
+
+/* 粘性行动条：必须挂在外层 element-container 上——它的父级 stVerticalBlock 才是整页高度，
+   元素自身 sticky 会被"等高父容器"锁死（实测无效）。:has() 需要 Chrome 105+/Safari 15.4+。 */
+div[data-testid="stVerticalBlock"] > div:has(> div > div > .action-bar),
+div[data-testid="stVerticalBlock"] > div:has(.action-bar) {
+    position: sticky;
+    top: 3.6rem;
+    z-index: 940;
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* ============ 首屏紧凑化：事件 chip 横带 / 折叠区 / 层脚注 ============ */
+.layer-foot {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    font-size: 0.71rem; color: #94a3b8; margin: -4px 2px 12px;
+}
+.layer-foot b { color: #cbd5e1; font-weight: 700; }
+
+.chip-rail {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px; margin-bottom: 10px;
+}
+.ev-chip {
+    display: flex; align-items: center; gap: 9px; min-width: 0;
+    padding: 8px 11px; border-radius: 9px;
+    background: linear-gradient(90deg, rgba(15, 23, 42, 0.88) 0%, rgba(15, 23, 42, 0.70) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.20);
+    border-left: 3px solid var(--c, #64748b);
+}
+.ev-chip .ec-lbl {
+    font-size: 0.64rem; font-weight: 800; letter-spacing: 0.05em;
+    color: #94a3b8; text-transform: uppercase; white-space: nowrap;
+}
+.ev-chip .ec-val {
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 1.02rem; font-weight: 800; color: #f8fafc;
+    white-space: nowrap; line-height: 1;
+}
+.ev-chip .ec-sub {
+    font-size: 0.67rem; color: #94a3b8;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+@media (max-width: 1180px) { .chip-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 680px)  { .chip-rail { grid-template-columns: 1fr; } }
+
+details.more-fold { margin: 0 0 12px; }
+details.more-fold > summary {
+    cursor: pointer; user-select: none; list-style: none;
+    font-size: 0.72rem; color: #7dd3fc; padding: 3px 2px;
+}
+details.more-fold > summary::-webkit-details-marker { display: none; }
+details.more-fold > summary:hover { color: #bae6fd; }
+details.more-fold[open] > summary { color: #94a3b8; margin-bottom: 8px; }
+details.more-fold > summary::before { content: "▸ "; }
+details.more-fold[open] > summary::before { content: "▾ "; }
+
+.buffer-wrap { margin-bottom: 12px; }
+.buffer-head {
+    display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
+    font-size: 0.76rem; color: #94a3b8; margin-bottom: 3px;
+}
+.buffer-head b { color: #cbd5e1; }
 
 .event-cycle-grid {
     display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 12px;
@@ -2421,6 +2561,72 @@ MANUAL_MAX_AGE_DAYS = 14
 EPS_WARN_AGE_DAYS = 7
 EPS_MAX_AGE_DAYS = 21
 
+# ---- 指标悬停释义（HTML 片段；阈值一律从 TH 取，不另立第三套数字）----
+# 先在 stress 单卡验证（元素/定位/裁切全部通过）→ 已验证放开全三层。
+# 若想逐层灰度，把元组改成 ("stress",) 即可。
+TIP_ENABLED_LAYERS = ("stress", "valuation", "trend")
+
+_TIP: dict[str, dict[str, str]] = {
+    "stress": {
+        "HY OAS": (
+            "<b>高收益债信用利差</b>（bps）<br>"
+            "垃圾债相对同期限国债多付的利息，就是全市场信用风险的价格。<br>"
+            f"<span class='tb-k'>&lt;{TH['hy_oas']['warn']:.0f}bp 信用宽松　·　"
+            f"≥{TH['hy_oas']['crit']:.0f}bp 视为压力确认，网格需降密度</span>"
+        ),
+        "CCC 尾部利差": (
+            "<b>最弱发行人的利差</b><br>"
+            "CCC 及以下垃圾债，处在信用链条最底端，通常领先 HY 整体走阔。<br>"
+            f"<span class='tb-k'>若 HY 未动而 CCC 飙升（≥{TH['ccc_oas']['crit']:.0f}bp），"
+            "说明资金正撤离最高风险资产 —— 早期预警</span>"
+        ),
+        "VIX 期限结构": (
+            "<b>近月 VIX ÷ 3 个月 VIX3M</b><br>"
+            "正常 &lt;1.0（远期波动率更高）；倒挂 &gt;1.0 表示机构正急买短期保护。<br>"
+            "<span class='tb-k'>倒挂＝短线暴跌概率抬升，比单看 VIX 点数可靠</span>"
+        ),
+    },
+    "valuation": {
+        "ERP 分位（经验锚）": (
+            "<b>股权风险溢价</b><br>"
+            "盈利收益率(E/P) − 10Y 美债 = 买股票相对买国债多拿的补偿。<br>"
+            f"<span class='tb-k'>分位越低越贵：&lt;{TH['erp_pct']['crit']:.0f} 分位视为赔率极差、"
+            "禁止加杠杆；&gt;50 分位才谈得上便宜</span>"
+        ),
+        "10Y 利率缓冲": (
+            "<b>安全垫厚度</b>（bp）<br>"
+            "10Y 还要再上行多少，E/P 才会低于无风险利率（ERP 归零）。<br>"
+            f"<span class='tb-k'>低于 {TH['erp_buffer']['crit']:.0f}bp："
+            "长端利率一冲，股票相对债券就变负溢价</span>"
+        ),
+    },
+    "trend": {
+        "市场广度": (
+            "<b>站上 50 日 / 200 日均线的标普成分股占比</b><br>"
+            "检验牛市是百花齐放，还是巨头独舞。<br>"
+            f"<span class='tb-k'>指数新高而广度走低＝顶背离；跌破 {TH['s5fi']['crit']:.0f}% 转弱，"
+            "&lt;25% 才是恐慌逆向抄底区</span>"
+        ),
+        "RSP/SPY 相对强度": (
+            "<b>等权标普 ÷ 市值加权标普</b>（相对 20 日均线）<br>"
+            "衡量资金流向了谁。<br>"
+            "<span class='tb-k'>走强＝扩散到中小盘（健康）；走弱＝少数权重独撑指数（脆弱）</span>"
+        ),
+        "CTA 触发距离": (
+            "<b>SPX 距趋势基金机械买卖阈值的距离</b><br>"
+            "CTA 只看价格与波动率，不看基本面。<br>"
+            "<span class='tb-k'>跌破减仓位→程序化抛盘（跌→强平→更跌）；"
+            "站上反转位→空头回补。看距离比看仓位百分比更实时</span>"
+        ),
+        "AAII 多空差": (
+            "<b>散户看涨% − 看跌%</b>（逆向指标）<br>"
+            "散户往往在顶部亢奋、底部绝望。<br>"
+            f"<span class='tb-k'>&gt;+{TH['aaii']['crit']:.0f}pp 常对应短期高点；"
+            f"&lt;{abs(TH['aaii']['low']):.0f}pp 反而是经典买点</span>"
+        ),
+    },
+}
+
 # 归档分位超过此值即「同区间高位」：绝对水平虽未触红线，也不该给绿灯
 PCT_HIGH_TAG = 85.0
 
@@ -3622,10 +3828,13 @@ def _tone(buf, band_key):
 buffer_rows = []
 
 
-def _add_row(name, cur_txt, next_txt, buf_txt, tone, meaning):
+def _add_row(name, cur_txt, next_txt, buf_txt, tone, meaning, urg=0.0):
+    """urg = 紧迫度（越大越紧迫），用于首屏只置顶最紧迫 3 项。
+    定义：urg = 1 − 当前缓冲 / 该行"宽"档阈值 → 1 表示刚好贴到黄线，>1 表示已越线。
+    数值跨单位（bp / pp / % / 分位）不可直接比大小，必须先归一化，否则 bp 会恒排第一。"""
     buffer_rows.append(
         {"name": name, "cur": cur_txt, "next": next_txt,
-         "buf": buf_txt, "tone": tone, "meaning": meaning}
+         "buf": buf_txt, "tone": tone, "meaning": meaning, "urg": urg}
     )
 
 
@@ -3635,6 +3844,7 @@ if erp is not None:
         "ERP 转负溢价", _fmt(erp, "%", 2, sign=True), "0.00%",
         _erp_buf_txt, _tone(erp_buffer_bp, "erp_buffer"),
         "10Y 再上行这么多，股票盈利收益率将低于无风险利率",
+        urg=1 - erp_buffer_bp / BUF_BANDS["erp_buffer"][0],
     )
 if erp_pct is not None:
     _ep_diff = erp_pct - TH["erp_pct"]["crit"]
@@ -3646,6 +3856,7 @@ if erp_pct is not None:
         "ERP 分位进红区", f"{erp_pct:.0f} 分位", f"{TH['erp_pct']['crit']:.0f} 分位",
         _ep_txt, _tone(_ep_diff, "erp_pct"),
         "跌到 20 分位以下即视为赔率极差（禁加杠杆）",
+        urg=1 - _ep_diff / BUF_BANDS["erp_pct"][0],
     )
 if hy_bps is not None:
     _hy_diff = TH["hy_oas"]["crit"] - hy_bps
@@ -3654,6 +3865,7 @@ if hy_bps is not None:
         "HY OAS 进压力区", f"{hy_bps:.0f} bps", f"{TH['hy_oas']['crit']:.0f} bps",
         _hy_txt, _tone(_hy_diff, "hy_oas"),
         "利差走阔到这里，网格应降密度、停止加仓",
+        urg=1 - _hy_diff / BUF_BANDS["hy_oas"][0],
     )
 if ccc_bps is not None:
     _ccc_diff = TH["ccc_oas"]["crit"] - ccc_bps
@@ -3662,6 +3874,7 @@ if ccc_bps is not None:
         "CCC 尾部利差进红区", f"{ccc_bps:.0f} bps", f"{TH['ccc_oas']['crit']:.0f} bps",
         _ccc_txt, _tone(_ccc_diff, "ccc_oas"),
         "尾部发行人再融资失败是最早的违约前兆",
+        urg=1 - _ccc_diff / BUF_BANDS["ccc_oas"][0],
     )
 if hy_d20 is not None:
     _d20_diff = TH["hy_d20"]["crit"] - hy_d20
@@ -3670,6 +3883,7 @@ if hy_d20 is not None:
         "HY OAS 20 日动量告警", f"Δ20d {hy_d20:+.0f} bp", f"+{TH['hy_d20']['crit']:.0f} bp",
         _d20_txt, _tone(_d20_diff, "hy_d20"),
         "快速走阔往往领先股市下跌 2–6 周",
+        urg=1 - _d20_diff / BUF_BANDS["hy_d20"][0],
     )
 if s5fi is not None:
     _s5_diff = s5fi - TH["s5fi"]["crit"]
@@ -3678,6 +3892,7 @@ if s5fi is not None:
         "$S5FI 进红区", f"{s5fi:.1f}%", f"{TH['s5fi']['crit']:.0f}%",
         _s5_txt, _tone(_s5_diff, "s5fi"),
         "跌破红线即广度转弱；反过来 <25% 才是逆向抄底区",
+        urg=1 - _s5_diff / BUF_BANDS["s5fi"][0],
     )
 if spx_px is not None:
     # 统一使用 (阈值/现价 - 1)*100：负数表示标普还需跌 X%，正数表示还需涨 X%
@@ -3692,12 +3907,14 @@ if spx_px is not None:
         f"{cta_dist_sell_pct:+.2f}%", _sell_tone,
         f"标普再跌 {abs(cta_dist_sell_pct):.2f}% 触发机械减仓（源：{_src_label(spx_src, spx_asof)}）"
         if cta_dist_sell_pct < 0 else "已跌破减仓位，机械卖盘释放中",
+        urg=(-2.0 if (spx_stale or cta_expired_hard) else 1 - _down_room / BUF_BANDS["cta_down"][0]),
     )
     _add_row(
         "SPX → CTA 反转位", _spx_cur_lbl, f"{cta_neutral_lvl:,.0f}",
         f"{cta_dist_neutral_pct:+.2f}%", _neut_tone,
         f"标普再涨 {cta_dist_neutral_pct:.2f}% 触发空头回补 + 追买共振"
         if cta_dist_neutral_pct > 0 else "已站上反转位，多头顺势窗口",
+        urg=-3.0,
     )
 if poly_prob is not None:
     _sh_diff = TH["shutdown"]["crit"] - poly_prob
@@ -3706,6 +3923,7 @@ if poly_prob is not None:
         "停摆概率进红区", f"{poly_prob:.0f}%", f"{TH['shutdown']['crit']:.0f}%",
         _sh_txt, _tone(_sh_diff, "shutdown"),
         "破 50% 通常伴随 VIX 脉冲与短端波动",
+        urg=1 - _sh_diff / BUF_BANDS["shutdown"][0],
     )
 
 # =========================================================
@@ -3730,17 +3948,22 @@ topbar_html = (
 st.markdown(topbar_html, unsafe_allow_html=True)
 
 # ---- 交易行动条（把三层状态直接映射为可执行开关）----
+# 紧凑布局：常驻只有「标签 + 结论 + 开关」一行；详细依据与 ⚠ 提示收进「依据」浮层，
+# 避免 sticky 条在矮窗口里撑到 135px 遮挡内容。
 _chips_html = "".join(
     f'<span class="act-chip {cls}">{txt}</span>' for txt, cls in action_chips
 )
+_more_txt = ("⚠ 依据与提示" if _act_cautions else "依据")
 st.markdown(
     f'<div class="action-bar" style="--act-color:{act_color};">'
     f'<div class="act-left">'
-    f'<div class="act-head"><span class="act-tag">交易行动指引</span>'
-    f'<span class="act-title">{act_headline}</span></div>'
-    f'<div class="act-sub">{act_detail}</div>'
+    f'<span class="act-tag">交易行动指引</span>'
+    f'<span class="act-title">{act_headline}</span>'
     f'</div>'
-    f'<div class="act-chips">{_chips_html}</div>'
+    f'<div class="act-chips">{_chips_html}'
+    f'<details class="act-more"><summary>{_more_txt}</summary>'
+    f'<div class="act-sub">{act_detail}</div></details>'
+    f'</div>'
     f'</div>',
     unsafe_allow_html=True,
 )
@@ -3867,11 +4090,19 @@ def _layer_card(key: str) -> str:
             + (f' · <span style="color:#94a3b8;">灰 {cnt["unknown"]}</span>' if cnt["unknown"] else "")
         )
     rows = []
+    _tip_map = _TIP.get(key, {}) if key in TIP_ENABLED_LAYERS else {}
     for it in lay["items"]:
+        _tip_txt = _tip_map.get(it["name"])
+        _tip_html = (
+            f'<span class="tip"><span class="tip-i">?</span>'
+            f'<span class="tip-b">{_tip_txt}</span></span>'
+            if _tip_txt
+            else ""
+        )
         rows.append(
             f'<div class="layer-item">'
             f'<div class="li-top">'
-            f'<span class="li-name"><span class="led led-{it["level"]}"></span>{it["name"]}</span>'
+            f'<span class="li-name"><span class="led led-{it["level"]}"></span>{it["name"]}{_tip_html}</span>'
             f'<span class="li-val mono">{it["value"]}</span>'
             f'</div>'
             f'<div class="li-note">{it["note"]}</div>'
@@ -3892,6 +4123,15 @@ def _layer_card(key: str) -> str:
 
 st.markdown(
     f'<div class="layer-grid">{"".join(_layer_card(k) for k in ("stress", "valuation", "trend"))}</div>',
+    unsafe_allow_html=True,
+)
+
+# 三层脚注（原 Hero"三层状态概览"卡的信息，移到结论面板旁边，避免重复占首屏）
+st.markdown(
+    f'<div class="layer-foot">判定项 <b>{len(all_levels) - n_unknown}/{len(all_levels)}</b>'
+    f' · 置灰 <b>{n_unknown}</b>'
+    + (f'（{"、".join(unknown_names)}）' if unknown_names else "（全部有效）")
+    + ' · 横向颜色条 = 该层绿/黄/红占比</div>',
     unsafe_allow_html=True,
 )
 
@@ -3970,7 +4210,29 @@ else:
     _drv_pill = ""
     _drv_explain_html = ""
 
+# ---- 事件/周期：默认压成 4 个 chip（首屏省 ~150px），明细折叠 ----
+_fomc_chip_sub = f"{_fomc_date_txt}{_fomc_sep_tag}"
+if _fomc_outcomes:
+    _fomc_chip_sub += f" · {_fomc_top_lbl} {_fomc_top_prob}"
+else:
+    _fomc_chip_sub += " · 盘口灰"
+_fomc_chip_sub = _fomc_chip_sub.replace(" · 含点阵图 SEP", " 含SEP")
+_near_chip_sub = f'{_near["label"]} {_near["date_str"][5:10]}' if _near else "日历待更新"
+_shut_chip_sub = f'概率 {_prob_txt} · 截止 {str(cfg["shutdown_deadline"])[5:10]}'
+_cyc_chip_sub = f'{curve_state["stage"]} · 2Y {_dgs2_txt}'
+
 st.markdown(
+    f'<div class="chip-rail">'
+    f'<div class="ev-chip" style="--c:#a855f7;"><span class="ec-lbl">FOMC</span>'
+    f'<span class="ec-val">{_fomc_days_txt}d</span><span class="ec-sub">{_fomc_chip_sub}</span></div>'
+    f'<div class="ev-chip" style="--c:#3b82f6;"><span class="ec-lbl">催化</span>'
+    f'<span class="ec-val">{_near_days}d</span><span class="ec-sub">{_near_chip_sub}</span></div>'
+    f'<div class="ev-chip" style="--c:{LEVEL_HEX.get(level_shut, "#64748b")};"><span class="ec-lbl">停摆</span>'
+    f'<span class="ec-val">{_days_txt}d</span><span class="ec-sub">{_shut_chip_sub}</span></div>'
+    f'<div class="ev-chip" style="--c:{_cyc_col};"><span class="ec-lbl">2s10s</span>'
+    f'<span class="ec-val">{_cyc_val}</span><span class="ec-sub">{_cyc_chip_sub}</span></div>'
+    f'</div>'
+    f'<details class="more-fold"><summary>展开事件与周期明细（4 张卡）</summary>'
     f'<div class="event-cycle-grid">'
     # Card 1: FOMC + Polymarket Rate Odds
     f'<div class="fomc-strip">'
@@ -4026,7 +4288,8 @@ st.markdown(
     f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{_cyc_col};">{_cyc_val}</div>'
     f'<div class="ev-q">T10Y2Y · {_fmt_mmdd(curve_dt)}</div></div>'
     f'</div></div>'
-    f'</div>',
+    f'</div>'
+    f'</details>',
     unsafe_allow_html=True,
 )
 
@@ -4066,14 +4329,31 @@ for _k in ("stress", "valuation", "trend"):
         f'{LAYER_META[_k]["labels"][_lay["level"]]}</span></div>'
     )
 
+# KPI 第 1 张：ERP 股债差（原"三层状态概览"与下方三层面板重复，已替换）
+_erp_kpi_color = LEVEL_HEX.get(sig_erp, "#64748b")
+_erp_kpi_val = f"{erp:+.2f}%" if erp is not None else "N/A"
+_erp_kpi_pct = f"分位 {erp_pct:.0f} · 经验锚" if erp_pct is not None else "分位 N/A"
+if erp_buffer_bp is None:
+    _erp_kpi_buf = "缓冲 N/A"
+elif erp_buffer_bp >= 0:
+    _erp_kpi_buf = f"10Y 再上行 {erp_buffer_bp:.0f}bp 即负溢价"
+else:
+    _erp_kpi_buf = f"已负溢价 {abs(erp_buffer_bp):.0f}bp"
+_eps_src_html = f"EPS {_fmt_mmdd(cfg.get('eps_updated'))}" + (
+    '<span class="stale-badge">已过期</span>' if eps_expired_hard
+    else (f'<span class="stale-badge">滞后{eps_days_ago}d</span>' if eps_stale_warn else "")
+)
+
 hero_html = (
     f'<div class="hero-grid">'
-    f'<div class="kpi-card" style="--accent:#3b82f6;">'
-    f'<div class="kpi-label">三层状态概览（无综合分）</div>'
-    f'<div class="layer-mini">{"".join(_overview_rows)}</div>'
-    f'<div class="kpi-sub mono" style="margin-top:7px;">'
-    f'<div class="kpi-sub-meta">有效 {len(all_levels) - n_unknown}/{len(all_levels)} · 置灰 {n_unknown}</div></div>'
-    f'</div>'
+    f'<div class="kpi-card" style="--accent:#f59e0b;">'
+    f'<div class="kpi-label">ERP 股债差 (E/P − 10Y)</div>'
+    f'<div class="kpi-val mono" style="color:{_erp_kpi_color};">{_erp_kpi_val}</div>'
+    f'<div class="kpi-sub">'
+    f'<div class="kpi-sub-row"><span class="kpi-src">{_erp_kpi_pct}</span>'
+    f'<span class="kpi-src">{_eps_src_html}</span></div>'
+    f'<div class="kpi-sub-meta">{_erp_kpi_buf}</div>'
+    f'</div></div>'
 
     f'<div class="kpi-card" style="--accent:#3b82f6;">'
     f'<div class="kpi-label">S&amp;P 500 (^GSPC)</div>'
@@ -4125,23 +4405,40 @@ if div_signals:
         unsafe_allow_html=True,
     )
 
-# ---- 距阈值缓冲表 ----
-_bt = []
-for r in buffer_rows:
-    _bt.append(
+# ---- 距阈值缓冲表：只置顶最紧迫 3 项，其余折叠（紧迫度已归一化）----
+def _buf_row_html(r):
+    return (
         f'<tr><td>{r["name"]}</td>'
         f'<td class="mono">{r["cur"]}</td>'
         f'<td class="mono">{r["next"]}</td>'
         f'<td class="buf {r["tone"]}">{r["buf"]}</td>'
         f'<td style="color:#94a3b8;font-size:0.74rem;">{r["meaning"]}</td></tr>'
     )
+
+
+_BUF_HEAD = (
+    '<thead><tr><th>关键位</th><th>当前</th><th>下一档</th>'
+    '<th style="text-align:right;">缓冲</th><th>含义</th></tr></thead>'
+)
+_ranked = sorted(buffer_rows, key=lambda r: r.get("urg", 0.0), reverse=True)
+_top3 = _ranked[:3]
+_rest = _ranked[3:]
+_top_rows_html = "".join(_buf_row_html(r) for r in _top3)
+_rest_rows_html = "".join(_buf_row_html(r) for r in _rest)
+_top_name = _top3[0]["name"] if _top3 else "—"
+_rest_block = (
+    f'<details class="more-fold"><summary>展开其余 {len(_rest)} 项阈值缓冲</summary>'
+    f'<table class="buffer-table">{_BUF_HEAD}<tbody>{_rest_rows_html}</tbody></table></details>'
+    if _rest else ""
+)
+
 st.markdown(
-    f'<div class="buffer-table">'
-    f'<div style="font-size:0.76rem;color:#94a3b8;margin-bottom:2px;">'
-    f'距下一档阈值的缓冲 —— 比红绿灯更适合制定挂单与对冲计划</div>'
-    f'<table class="buffer-table">'
-    f'<thead><tr><th>关键位</th><th>当前</th><th>下一档</th><th style="text-align:right;">缓冲</th><th>含义</th></tr></thead>'
-    f'<tbody>{"".join(_bt)}</tbody></table></div>',
+    f'<div class="buffer-wrap">'
+    f'<div class="buffer-head">距下一档阈值的缓冲 <b>· 置顶最紧迫 3 项</b>'
+    f'（按"已消耗比例"排序，跨单位可比） · 当前最紧迫：<b>{_top_name}</b></div>'
+    f'<table class="buffer-table">{_BUF_HEAD}<tbody>{_top_rows_html}</tbody></table>'
+    f'{_rest_block}'
+    f'</div>',
     unsafe_allow_html=True,
 )
 
