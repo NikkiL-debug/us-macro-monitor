@@ -669,6 +669,61 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .layer-mini { display: flex; flex-direction: column; gap: 5px; margin-top: 7px; }
 .layer-mini .lm-row { display: flex; align-items: center; gap: 7px; font-size: 0.72rem; color: #cbd5e1; }
 .layer-mini .lm-bar { flex: 1; height: 5px; background: rgba(148, 163, 184, 0.16); border-radius: 99px; overflow: hidden; display: flex; }
+
+/* ============ v3.1 新增：交易行动条 / 事件+周期双栏 / 滞后态 ============ */
+.action-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    background: linear-gradient(90deg, rgba(16, 24, 42, 0.96) 0%, rgba(15, 23, 42, 0.90) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-left: 4px solid var(--act-color, #f59e0b);
+    border-radius: 12px;
+    padding: 12px 16px;
+    margin-bottom: 12px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30);
+}
+.act-left { display: flex; flex-direction: column; gap: 4px; }
+.act-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.act-tag {
+    font-size: 0.69rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
+    padding: 2px 8px; border-radius: 4px;
+    background: rgba(59, 130, 246, 0.22); color: #93c5fd;
+}
+.act-title { font-size: 1.02rem; font-weight: 800; color: #f8fafc; }
+.act-sub { font-size: 0.78rem; color: #cbd5e1; line-height: 1.45; }
+.act-chips { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.act-chip {
+    font-size: 0.73rem; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+    background: rgba(6, 9, 19, 0.65); border: 1px solid rgba(148, 163, 184, 0.28); color: #e2e8f0;
+}
+.act-chip-red { border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; background: rgba(239, 68, 68, 0.14); }
+.act-chip-amber { border-color: rgba(245, 158, 11, 0.55); color: #fcd34d; background: rgba(245, 158, 11, 0.14); }
+.act-chip-green { border-color: rgba(16, 185, 129, 0.55); color: #6ee7b7; background: rgba(16, 185, 129, 0.14); }
+
+.event-cycle-grid {
+    display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; margin-bottom: 12px;
+}
+@media (max-width: 1180px) { .event-cycle-grid { grid-template-columns: 1fr; } }
+.event-cycle-grid .event-strip { margin-bottom: 0; height: 100%; }
+.cycle-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(15, 23, 42, 0.78) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-left: 3px solid var(--cyc-color, #38bdf8);
+    border-radius: 10px;
+    padding: 10px 14px;
+    height: 100%;
+}
+.cycle-strip .cy-tag {
+    font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em;
+    background: rgba(56, 189, 248, 0.18); color: #7dd3fc;
+    padding: 1px 7px; border-radius: 4px;
+}
+.buffer-table td.buf-stale { color: #94a3b8; font-weight: 600; }
+.stale-badge {
+    display: inline-block; font-size: 0.67rem; font-weight: 700;
+    padding: 1px 5px; border-radius: 4px; margin-left: 5px;
+    background: rgba(245, 158, 11, 0.20); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45);
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -1055,7 +1110,17 @@ def _fetch_yahoo_v8_chart_single(session: requests.Session, sym: str) -> tuple[d
                 if prev_c > 0:
                     chg_pct = (px / prev_c - 1.0) * 100.0
 
-            return {"price": px, "change_pct": chg_pct, "source": "yahoo_v8"}, hist_df
+            as_of_str = None
+            mkt_ts = meta.get("regularMarketTime")
+            if mkt_ts is not None:
+                try:
+                    _ny_tz = ZoneInfo("America/New_York")
+                    as_of_str = datetime.fromtimestamp(int(mkt_ts), tz=timezone.utc).astimezone(_ny_tz).strftime("%Y-%m-%d")
+                except Exception:
+                    as_of_str = datetime.fromtimestamp(int(mkt_ts), tz=timezone.utc).strftime("%Y-%m-%d")
+            elif hist_df is not None and not hist_df.empty:
+                as_of_str = pd.Timestamp(hist_df["date"].iloc[-1]).strftime("%Y-%m-%d")
+            return {"price": px, "change_pct": chg_pct, "source": "yahoo_v8", "as_of": as_of_str}, hist_df
         except Exception:
             continue
     return None, None
@@ -1090,7 +1155,8 @@ def _fetch_stooq_single(session: requests.Session, sym: str) -> tuple[dict | Non
         px = float(df["close"].iloc[-1])
         prev = float(df["close"].iloc[-2]) if len(df) >= 2 else px
         chg_pct = ((px / prev - 1.0) * 100.0) if prev > 0 else 0.0
-        return {"price": px, "change_pct": chg_pct, "source": "stooq"}, df
+        as_of_str = pd.Timestamp(df["date"].iloc[-1]).strftime("%Y-%m-%d")
+        return {"price": px, "change_pct": chg_pct, "source": "stooq", "as_of": as_of_str}, df
     except Exception:
         return None, None
 
@@ -1131,10 +1197,15 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
                     if isinstance(info, dict) and info.get("regularMarketPrice") is not None:
                         px = float(info["regularMarketPrice"])
                         chg_pct = info.get("regularMarketChangePercent")
+                        _yq_asof = None
+                        _rmt = info.get("regularMarketTime")
+                        if _rmt:
+                            _yq_asof = str(_rmt)[:10]
                         quotes[sym] = {
                             "price": px,
                             "change_pct": float(chg_pct) * 100 if chg_pct is not None else 0.0,
                             "source": "yahooquery",
+                            "as_of": _yq_asof,
                         }
             hist = tq.history(period="6mo", interval="1d")
             if isinstance(hist, pd.DataFrame) and not hist.empty:
@@ -1156,6 +1227,7 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
                                     "price": px,
                                     "change_pct": ((px / prev - 1.0) * 100.0) if prev > 0 else 0.0,
                                     "source": "yahooquery_hist",
+                                    "as_of": pd.Timestamp(clean_sub["date"].iloc[-1]).strftime("%Y-%m-%d"),
                                 }
         except Exception as e:
             errors.append(f"YahooQuery 兜底异常: {e}")
@@ -1550,7 +1622,7 @@ freshness = get_manual_freshness(cfg, now_bj)
 due_items = [MANUAL_SOURCES[k]["title"] for k in ("aaii", "eps", "cta") if freshness[k]["is_due"]]
 
 dl_date = parse_iso_date(cfg.get("shutdown_deadline", ""))
-shutdown_days_left = (dl_date - now_bj.date()).days if dl_date else None
+shutdown_days_left = (dl_date - now_ny.date()).days if dl_date else None
 shutdown_expired = (shutdown_days_left is not None and shutdown_days_left < 0)
 
 # =========================================================
@@ -1591,8 +1663,8 @@ if not is_admin:
                         placeholder="输入 Secrets 中的 ADMIN_PASSWORD",
                     )
                     b_ok, b_cancel = st.columns([1.4, 1])
-                    submitted_login = b_ok.form_submit_button("🔓 解锁控制台", use_container_width=True)
-                    cancelled_login = b_cancel.form_submit_button("返回访客视图", use_container_width=True)
+                    submitted_login = b_ok.form_submit_button("🔓 解锁控制台", width="stretch")
+                    cancelled_login = b_cancel.form_submit_button("返回访客视图", width="stretch")
                     if submitted_login:
                         if hmac.compare_digest(pwd_in.strip(), admin_password):
                             st.session_state["is_admin"] = True
@@ -1628,12 +1700,12 @@ else:
         else:
             c_adm1, c_adm2 = st.columns([1.35, 1])
             c_adm1.markdown("#### 🔓 管理员模式")
-            if c_adm2.button("🔒 锁定退出", use_container_width=True):
+            if c_adm2.button("🔒 锁定退出", width="stretch"):
                 st.session_state["is_admin"] = False
                 _clear_admin_query_param()
                 st.rerun()
 
-        if st.button("🔄 同步最新实时与云端数据", use_container_width=True):
+        if st.button("🔄 同步最新实时与云端数据", width="stretch"):
             st.cache_data.clear()
             st.rerun()
 
@@ -1679,7 +1751,7 @@ else:
                 in_bear = a3.number_input("看跌%", 0.0, 100.0, float(cfg["aaii_bearish"]), step=0.1)
                 _sum = float(in_bull) + float(in_neut) + float(in_bear)
                 st.caption(f"三项合计 {_sum:.1f}%（应为 100%±1，超出将拒绝保存）")
-                if st.form_submit_button("☁️ 保存并同步 AAII", use_container_width=True):
+                if st.form_submit_button("☁️ 保存并同步 AAII", width="stretch"):
                     # 求和校验：少打一位小数会把「中性」翻成「极热红灯」，必须拦住
                     if abs(_sum - 100.0) > 1.0:
                         st.error(
@@ -1726,7 +1798,7 @@ else:
                 p1, p2 = st.columns(2)
                 in_pe5 = p1.number_input("5Y均值P/E", value=float(cfg["pe_5y_avg"]), step=0.1)
                 in_pe10 = p2.number_input("10Y均值P/E", value=float(cfg["pe_10y_avg"]), step=0.1)
-                if st.form_submit_button("☁️ 保存并同步 EPS", use_container_width=True):
+                if st.form_submit_button("☁️ 保存并同步 EPS", width="stretch"):
                     ok, msg = save_config_updates(
                         {
                             "forward_eps": round(in_eps, 2),
@@ -1767,7 +1839,7 @@ else:
                 in_neut_lvl = t1.number_input("反转位", value=float(cfg["cta_neutral_lvl"]), step=10.0)
                 in_sell_lvl = t2.number_input("减仓位", value=float(cfg["cta_sell_lvl"]), step=10.0)
                 in_heavy_lvl = t3.number_input("急抛位", value=float(cfg["cta_heavy_sell_lvl"]), step=10.0)
-                if st.form_submit_button("☁️ 保存并同步 CTA", use_container_width=True):
+                if st.form_submit_button("☁️ 保存并同步 CTA", width="stretch"):
                     ok, msg = save_config_updates(
                         {
                             "cta_exposure_pct": float(in_cta_exp),
@@ -1795,7 +1867,7 @@ else:
             st.markdown("**标普 500 广度（Actions 每日 06:30 自动算）**")
             st.caption(f"数据 as-of：`{b_asof}` | 自算于：`{b_ts}` | 样本：`{b_sample}`（{b_miss}）")
             st.caption("注：as-of 是最后一根日线的日期；美股假日跑任务时数值不变、as-of 也不会前进，避免「假新鲜」。")
-            if st.button("⚡ 立即自算并同步云端广度", use_container_width=True):
+            if st.button("⚡ 立即自算并同步云端广度", width="stretch"):
                 try:
                     from auto_update_breadth import update_sp500_breadth
                     prog = st.progress(0.0, text="正在获取标普 500 成分股...")
@@ -1838,7 +1910,7 @@ else:
             with st.form("form_poly"):
                 in_slug = st.text_input("Event Slug（留空自动匹配最热合约）", value=cfg["poly_slug"])
                 in_dl = st.text_input("拨款截止日 (YYYY-MM-DD)", value=cfg["shutdown_deadline"])
-                if st.form_submit_button("☁️ 保存停摆设置", use_container_width=True):
+                if st.form_submit_button("☁️ 保存停摆设置", width="stretch"):
                     ok, msg = save_config_updates(
                         {
                             "poly_slug": in_slug.strip(),
@@ -1885,6 +1957,22 @@ TH = {
     # 事件条（不参与层次判定）
     "shutdown":    {"warn": 25.0,  "crit": 50.0,  "unit": "%"},
 }
+
+# 缓冲表统一分档常量（消除 _tone 处散落的硬编码数字）
+BUF_BANDS = {
+    "erp_buffer":  (100.0, 40.0),
+    "erp_pct":     (15.0,  5.0),
+    "hy_oas":      (100.0, 40.0),
+    "ccc_oas":     (300.0, 100.0),
+    "hy_d20":      (30.0,  10.0),
+    "s5fi":        (20.0,  8.0),
+    "cta_down":    (3.0,   1.0),   # SPX 高于减仓位的安全跌幅空间 (%)
+    "cta_up":      (3.0,   0.0),   # SPX 距上方反转位的距离 (%)
+    "shutdown":    (20.0,  8.0),
+}
+
+# 手动周更数据宽限天数（兼顾感恩节等休刊周；超过此天数自动置灰退出投票）
+MANUAL_MAX_AGE_DAYS = 14
 
 # 归档分位超过此值即「同区间高位」：绝对水平虽未触红线，也不该给绿灯
 PCT_HIGH_TAG = 85.0
@@ -2077,14 +2165,15 @@ def _latest_fred_val(col: str):
     return float(s.iloc[-1]) if s is not None else None
 
 
-def _fred_price_and_chg(col: str) -> tuple[float | None, float]:
+def _fred_price_chg_date(col: str) -> tuple[float | None, float, str | None]:
     s = _fred_series(col)
     if s is None:
-        return None, 0.0
+        return None, 0.0, None
     val = float(s.iloc[-1])
     prev = float(s.iloc[-2]) if len(s) >= 2 else val
     chg = ((val / prev - 1.0) * 100.0) if prev > 0 else 0.0
-    return val, chg
+    dt = s.index[-1].strftime("%Y-%m-%d")
+    return val, chg, dt
 
 
 def latest_fred(col: str):
@@ -2096,11 +2185,74 @@ def latest_fred(col: str):
     return val, val - prev, s.index[-1].strftime("%Y-%m-%d")
 
 
+def _fred_delta_n(col: str, n: int, scale: float = 1.0):
+    """计算某 FRED 序列近 n 个观测值的绝对变化量。"""
+    s = _fred_series(col)
+    if s is None or len(s) < n + 1:
+        return None
+    return float((s.iloc[-1] - s.iloc[-(n + 1)]) * scale)
+
+
+def _trading_days_lag(asof_str: str | None, ny_dt: datetime) -> int:
+    """
+    计算数据 as-of 日期距离美东最近一个已完成交易日落后了几个工作日（Mon-Fri）。
+    周末或盘前不会误报滞后；>1 表示数据已明显落后于最新收盘。
+    """
+    d = parse_iso_date(asof_str or "")
+    if d is None:
+        return 0
+    ref = ny_dt.date()
+    # 美东 16:00 收盘前，最新已完成收盘日为前一个工作日
+    if ref.weekday() < 5 and ny_dt.hour < 16:
+        ref = ref - timedelta(days=1)
+    while ref.weekday() >= 5:
+        ref = ref - timedelta(days=1)
+    if d >= ref:
+        return 0
+    lag = 0
+    cur = d
+    while cur < ref:
+        cur += timedelta(days=1)
+        if cur.weekday() < 5:
+            lag += 1
+    return lag
+
+
+def _fmt_mmdd(asof_str: str | None) -> str:
+    if not asof_str:
+        return "—"
+    return str(asof_str)[5:10] if len(str(asof_str)) >= 10 else str(asof_str)
+
+
+def _src_label(src: str | None, asof: str | None) -> str:
+    mmdd = _fmt_mmdd(asof)
+    if not src:
+        return "等待数据"
+    if src in ("yahoo_v8", "yahooquery"):
+        return f"Yahoo {mmdd}" if asof else "Yahoo 实时"
+    if src == "yahooquery_hist":
+        return f"Yahoo 日线 {mmdd}"
+    if src == "stooq":
+        return f"Stooq 收盘 {mmdd}"
+    if src == "fred":
+        return f"FRED 收盘 {mmdd}"
+    return f"{src} {mmdd}"
+
+
+def _cfg_num(cfg_dict: dict, key: str) -> float | None:
+    v = cfg_dict.get(key)
+    if v is None or v == "":
+        return None
+    try:
+        return float(v)
+    except Exception:
+        return None
+
+
 def normalize_tnx(raw, dgs10_ref):
     """
     ^TNX 在不同数据源/不同时期可能报「百分数」也可能报「收益率×10」。
-    不再用写死的 val>20 判断，而是拿 FRED DGS10 做交叉校验：
-    原值与「原值/10」中，谁离 DGS10 更近就采用谁 —— 彻底免疫 2% 利率边界与口径变更。
+    拿 FRED DGS10 做交叉校验：原值与「原值/10」中，谁离 DGS10 更近就采用谁。
     """
     if raw is None:
         return None
@@ -2110,49 +2262,77 @@ def normalize_tnx(raw, dgs10_ref):
     return min([raw, raw / 10.0], key=lambda c: abs(c - dgs10_ref))
 
 
-dgs10_fred = _latest_fred_val("DGS10")
-tnx_yield = normalize_tnx(quotes.get("^TNX", {}).get("price"), dgs10_fred)
-tnx_chg = quotes.get("^TNX", {}).get("change_pct", 0.0)
+dgs10_fred, dgs10_chg_pct, dgs10_dt = _fred_price_chg_date("DGS10")
+_q_tnx = quotes.get("^TNX") or {}
+tnx_yield = normalize_tnx(_q_tnx.get("price"), dgs10_fred)
+tnx_chg = _q_tnx.get("change_pct", 0.0)
+tnx_src = _q_tnx.get("source") if tnx_yield is not None else None
+tnx_asof = _q_tnx.get("as_of") if tnx_yield is not None else None
 tnx_from_fred = False
-if tnx_yield is None:
+if tnx_yield is None and dgs10_fred is not None:
     tnx_yield = dgs10_fred
-    tnx_from_fred = tnx_yield is not None
+    tnx_chg = dgs10_chg_pct
+    tnx_src = "fred"
+    tnx_asof = dgs10_dt
+    tnx_from_fred = True
 
-spx_px = quotes.get("^GSPC", {}).get("price")
-spx_chg = quotes.get("^GSPC", {}).get("change_pct", 0.0)
-vix_live = quotes.get("^VIX", {}).get("price")
-vix_chg = quotes.get("^VIX", {}).get("change_pct", 0.0)
-vix3m_px = quotes.get("^VIX3M", {}).get("price")
-dbmf_px = quotes.get("DBMF", {}).get("price")
-dbmf_chg = quotes.get("DBMF", {}).get("change_pct", 0.0)
-
+_q_spx = quotes.get("^GSPC") or {}
+spx_px = _q_spx.get("price")
+spx_chg = _q_spx.get("change_pct", 0.0)
+spx_src = _q_spx.get("source") if spx_px is not None else None
+spx_asof = _q_spx.get("as_of") if spx_px is not None else None
 if spx_px is None:
-    spx_px, spx_chg = _fred_price_and_chg("SP500")
+    spx_px, spx_chg, spx_asof = _fred_price_chg_date("SP500")
+    if spx_px is not None:
+        spx_src = "fred"
+
+_q_vix = quotes.get("^VIX") or {}
+vix_live = _q_vix.get("price")
+vix_chg = _q_vix.get("change_pct", 0.0)
+vix_src = _q_vix.get("source") if vix_live is not None else None
+vix_asof = _q_vix.get("as_of") if vix_live is not None else None
 if vix_live is None:
-    vix_live, vix_chg = _fred_price_and_chg("VIXCLS")
+    vix_live, vix_chg, vix_asof = _fred_price_chg_date("VIXCLS")
+    if vix_live is not None:
+        vix_src = "fred"
+
+_q_vix3m = quotes.get("^VIX3M") or {}
+vix3m_px = _q_vix3m.get("price")
+vix3m_asof = _q_vix3m.get("as_of") if vix3m_px is not None else None
 if vix3m_px is None:
-    vix3m_px = _latest_fred_val("VIX3M")
+    vix3m_px, _, vix3m_asof = _fred_price_chg_date("VIX3M")
+
+_q_dbmf = quotes.get("DBMF") or {}
+dbmf_px = _q_dbmf.get("price")
+dbmf_chg = _q_dbmf.get("change_pct", 0.0)
+dbmf_src = _q_dbmf.get("source") if dbmf_px is not None else None
+dbmf_asof = _q_dbmf.get("as_of") if dbmf_px is not None else None
+
+spx_lag = _trading_days_lag(spx_asof, now_ny)
+spx_stale = (spx_px is not None and spx_lag > 1)
+vix_lag = _trading_days_lag(vix_asof, now_ny)
+vix_stale = (vix_live is not None and vix_lag > 1)
+tnx_lag = _trading_days_lag(tnx_asof, now_ny)
+tnx_stale = (tnx_yield is not None and tnx_lag > 1)
 
 fwd_pe = (spx_px / cfg["forward_eps"]) if (spx_px and cfg["forward_eps"] > 0) else None
 earnings_yield = (100.0 / fwd_pe) if fwd_pe else None
 erp = (earnings_yield - tnx_yield) if (earnings_yield is not None and tnx_yield is not None) else None
 erp_pct = erp_percentile(erp)
-# ERP 归零前 10Y 还能上行的空间（bp）
 erp_buffer_bp = round(erp * 100.0, 0) if erp is not None else None
 
 hy_oas, hy_chg, hy_dt = latest_fred("HY_OAS")
-ig_oas, _, _ = latest_fred("IG_OAS")
-ccc_oas, _, _ = latest_fred("CCC_OAS")
+ig_oas, _, ig_dt = latest_fred("IG_OAS")
+ccc_oas, _, ccc_dt = latest_fred("CCC_OAS")
 real_rate, _, _ = latest_fred("DFII10")
 breakeven, _, _ = latest_fred("T10YIE")
-curve_2s10s, curve_chg, _ = latest_fred("T10Y2Y")
+curve_2s10s, curve_chg, curve_dt = latest_fred("T10Y2Y")
 hy_bps = hy_oas * 100.0 if hy_oas is not None else None
 ccc_bps = ccc_oas * 100.0 if ccc_oas is not None else None
 
-# HY OAS 动量与分位：水平值滞后，20 日变化率才是领先项
-# 注意：这里的「分位 / z」都是相对**本地归档窗口**（1300 天 ≈ 3.6 年，2023-05 起），
-# 不是长周期分位；窗口起点行情偏紧，所以分位天然偏高，界面上会标清楚。
+# HY / CCC / 2s10s 变化率与归档分位
 hy_series_bps = None
+hy_d5 = _fred_delta_n("HY_OAS", 5, 100.0)
 hy_d20 = None
 hy_z = None
 hy_pct_rank = None
@@ -2168,19 +2348,80 @@ if _hy is not None:
             hy_z = round((float(hy_series_bps.iloc[-1]) - mu) / sd, 2)
     hy_pct_rank = round(float((hy_series_bps <= hy_series_bps.iloc[-1]).mean() * 100.0), 1)
 
+ccc_d5 = _fred_delta_n("CCC_OAS", 5, 100.0)
+ccc_d20 = _fred_delta_n("CCC_OAS", 20, 100.0)
 ccc_pct_rank = None
 _ccc = _fred_series("CCC_OAS")
 if _ccc is not None:
     _ccc_bps = _ccc * 100.0
     ccc_pct_rank = round(float((_ccc_bps <= _ccc_bps.iloc[-1]).mean() * 100.0), 1)
 
-# 归档窗口天数：让「3.6 年分位」这个口径在界面上一目了然
+curve_d20_bp = _fred_delta_n("T10Y2Y", 20, 100.0)
+
 _arch_days = int((fred_df.index.max() - fred_df.index.min()).days) if not fred_df.empty else 0
 _arch_label = f"归档 {_arch_days // 365}.{int(_arch_days % 365 / 36.5)} 年" if _arch_days else "归档"
 
 vix_ratio = None
 if vix_live and vix3m_px and vix3m_px > 0:
     vix_ratio = round(float(vix_live) / float(vix3m_px), 3)
+
+# VIX 期限结构近 5 日变化（使用 FRED VIXCLS/VIX3M 序列计算方向）
+vix_ratio_d5 = None
+_vix_s = _fred_series("VIXCLS")
+_vix3m_s = _fred_series("VIX3M")
+if _vix_s is not None and _vix3m_s is not None:
+    _vr_df = (_vix_s / _vix3m_s).dropna()
+    if len(_vr_df) >= 6:
+        vix_ratio_d5 = round(float(_vr_df.iloc[-1] - _vr_df.iloc[-6]), 2)
+
+# 2s10s 宏观周期状态机（移出压力层投票，作为独立周期背景）：
+#   - 当前 < 0%：倒挂预警（red，领先 6–24M）
+#   - 近 24 个月内曾倒挂且当前已回正：再陡化观察期（yellow，历史上衰退常始于再陡化阶段）
+#   - 近 24 个月未倒挂：按水平值判趋平（yellow）或正常陡化（green）
+def eval_curve_state(curve_series, cur_val):
+    if cur_val is None:
+        return {"level": "unknown", "stage": "数据不足", "detail": "等待 FRED T10Y2Y"}
+    min_24m = None
+    last_inv_dt = None
+    inv_in_24m = False
+    if curve_series is not None and not curve_series.empty:
+        cutoff_24m = curve_series.index.max() - pd.Timedelta(days=730)
+        recent = curve_series[curve_series.index >= cutoff_24m]
+        if not recent.empty:
+            min_24m = float(recent.min())
+            inv_rows = recent[recent < 0]
+            if not inv_rows.empty:
+                inv_in_24m = True
+                last_inv_dt = inv_rows.index[-1].strftime("%Y-%m-%d")
+
+    if cur_val < 0:
+        return {
+            "level": "red",
+            "stage": "倒挂预警",
+            "detail": f"领先 6–24M 周期信号 · as-of {_fmt_mmdd(curve_dt)}",
+        }
+    if inv_in_24m:
+        steep_bp = round((cur_val - min_24m) * 100.0, 0) if min_24m is not None else None
+        extra = f"距 24M 谷底 +{steep_bp:.0f}bp" if steep_bp is not None else "倒挂已结束"
+        return {
+            "level": "yellow",
+            "stage": "再陡化观察期",
+            "detail": f"曾倒挂（末次 {last_inv_dt}）· {extra} · 历史衰退常发于陡化后",
+        }
+    if cur_val < TH["curve_2s10s"]["warn"]:
+        return {
+            "level": "yellow",
+            "stage": "趋平观察",
+            "detail": f"近 24M 未倒挂 · 曲线偏平 · as-of {_fmt_mmdd(curve_dt)}",
+        }
+    return {
+        "level": "green",
+        "stage": "正常陡化",
+        "detail": f"近 24M 未倒挂 · 周期正常 · as-of {_fmt_mmdd(curve_dt)}",
+    }
+
+
+curve_state = eval_curve_state(_fred_series("T10Y2Y"), curve_2s10s)
 
 # RSP / SPY：等权相对强度的 20 日均线偏离
 ratio_df = None
@@ -2199,7 +2440,6 @@ if "RSP" in hist_map and "SPY" in hist_map:
 
 # 顶背离：标普创 20 日新高，但等权比值 / 广度没有同步新高
 spx_at_20d_high = False
-# 注意：不能用 `df or df`，DataFrame 的布尔值会抛 ValueError
 _div_src = hist_map.get("^GSPC")
 if _div_src is None or _div_src.empty:
     _div_src = hist_map.get("SPY")
@@ -2232,27 +2472,39 @@ if spx_at_20d_high and len(breadth_hist) >= 20:
             f"广度背离：标普创 20 日新高，但 S5FI {_bvals[-1]:.1f}% 比近 20 期高点低 {max(_bvals) - _bvals[-1]:.1f}pp"
         )
 
-# ---- 7.3 三层判定 ----
-s5fi = float(cfg.get("s5fi_50d", 0) or 0)
-s5th = float(cfg.get("s5th_200d", 0) or 0)
-aaii_spread = float(cfg.get("aaii_bullish", 0)) - float(cfg.get("aaii_bearish", 0))
+# ---- 7.3 三层判定（含广度 90% 样本护栏 + 手动数据超 14 天过期降灰）----
+# 广度样本护栏：样本字符串必须满足 valid/total >= 90%，且缺键时返回 None 落灰而非 0 报红
+_bd_match = re.match(r"^(\d+)/(\d+)$", str(cfg.get("breadth_sample_size", "")).strip())
+breadth_sample_ok = bool(_bd_match) and (
+    int(_bd_match.group(1)) / max(1, int(_bd_match.group(2))) >= 0.90
+)
+s5fi_raw = _cfg_num(cfg, "s5fi_50d")
+s5th_raw = _cfg_num(cfg, "s5th_200d")
+s5fi = s5fi_raw if breadth_sample_ok else None
+s5th = s5th_raw if breadth_sample_ok else None
+
+_aaii_bull_v = _cfg_num(cfg, "aaii_bullish")
+_aaii_bear_v = _cfg_num(cfg, "aaii_bearish")
+aaii_spread = (_aaii_bull_v - _aaii_bear_v) if (_aaii_bull_v is not None and _aaii_bear_v is not None) else None
+
+# 手动数据过期判定（>14 天自动置灰退出投票，避免陈旧手抄数误导）
+eps_expired_hard = freshness["eps"]["days_ago"] > MANUAL_MAX_AGE_DAYS
+aaii_expired_hard = freshness["aaii"]["days_ago"] > MANUAL_MAX_AGE_DAYS
+cta_expired_hard = freshness["cta"]["days_ago"] > MANUAL_MAX_AGE_DAYS
 
 level_hy = pct_nudge(
     worst_of(grade_high_bad(hy_bps, "hy_oas"), grade_high_bad(hy_d20, "hy_d20")), hy_pct_rank
 )
 level_ccc = pct_nudge(grade_high_bad(ccc_bps, "ccc_oas"), ccc_pct_rank)
 level_vix = grade_high_bad(vix_ratio, "vix_ratio")
-level_curve = grade_low_bad(curve_2s10s, "curve_2s10s")
 
-level_erp_pct = grade_low_bad(erp_pct, "erp_pct")
-level_erp_buf = grade_low_bad(erp_buffer_bp, "erp_buffer")
+level_erp_pct = "unknown" if eps_expired_hard else grade_low_bad(erp_pct, "erp_pct")
+level_erp_buf = "unknown" if eps_expired_hard else grade_low_bad(erp_buffer_bp, "erp_buffer")
 
 level_s5 = worst_of(grade_low_bad(s5fi, "s5fi"), grade_low_bad(s5th, "s5th"))
 level_rsp = grade_low_bad(rsp_spy_dev_pct, "rsp_spy")
 
-# AAII 是逆向指标：极冷是买点（对多头友好），只有偏热/过热才降档。
-# 先前把 <-15 判成 yellow 属于语义反转，这里统一到「对多头的合意度」这一根轴。
-if aaii_spread is None:
+if aaii_spread is None or aaii_expired_hard:
     level_aaii = "unknown"
 elif aaii_spread >= TH["aaii"]["crit"]:
     level_aaii = "red"
@@ -2261,12 +2513,17 @@ elif aaii_spread >= TH["aaii"]["warn"]:
 else:
     level_aaii = "green"
 
-# CTA：只使用「SPX 距触发位距离」（实时、可验证），仓位百分比仅作背景参考、不入判定
-if spx_px is None:
+# CTA：统一距离公式 (阈值 / 现价 - 1) * 100；SPX 滞后或触发位超 14 天过期时置灰
+cta_sell_lvl = float(cfg["cta_sell_lvl"])
+cta_neutral_lvl = float(cfg["cta_neutral_lvl"])
+cta_dist_sell_pct = ((cta_sell_lvl / spx_px - 1.0) * 100.0) if spx_px else None      # 例：-3.58%（需再跌 3.58% 触发）
+cta_dist_neutral_pct = ((cta_neutral_lvl / spx_px - 1.0) * 100.0) if spx_px else None  # 例：+1.50%（需再涨 1.50% 触发）
+
+if spx_px is None or cta_expired_hard:
     level_cta = "unknown"
-elif spx_px >= float(cfg["cta_neutral_lvl"]):
+elif spx_px >= cta_neutral_lvl:
     level_cta = "green"
-elif spx_px > float(cfg["cta_sell_lvl"]):
+elif spx_px > cta_sell_lvl:
     level_cta = "yellow"
 else:
     level_cta = "red"
@@ -2286,66 +2543,90 @@ def _fmt(v, unit="", digits=0, sign=False):
     return f"{s}{unit}"
 
 
+# 压力层回到 HY / CCC / VIX 三项（2s10s 已移至独立宏观周期背景卡）
+_hy_note_parts = []
+if hy_d20 is not None:
+    _hy_note_parts.append(f"Δ20d {hy_d20:+.0f}bp")
+if hy_pct_rank is not None:
+    _hy_note_parts.append(f"分位 {hy_pct_rank:.0f}%")
+if hy_z is not None:
+    _hy_note_parts.append(f"z {hy_z:+.2f}")
+if hy_dt:
+    _hy_note_parts.append(f"as-of {_fmt_mmdd(hy_dt)}")
+
+_ccc_note_parts = []
+if ccc_d20 is not None:
+    _ccc_note_parts.append(f"Δ20d {ccc_d20:+.0f}bp")
+if ccc_pct_rank is not None:
+    _ccc_note_parts.append(f"分位 {ccc_pct_rank:.0f}%")
+if ccc_bps is not None and hy_bps and hy_bps > 0:
+    _ccc_note_parts.append(f"CCC/HY {ccc_bps / hy_bps:.1f}x")
+if ccc_dt:
+    _ccc_note_parts.append(f"as-of {_fmt_mmdd(ccc_dt)}")
+
+_vix_note_parts = [f"VIX {_fmt(vix_live, '', 1)} / 3M {_fmt(vix3m_px, '', 1)}"]
+if vix_ratio_d5 is not None:
+    _vix_note_parts.append(f"Δ5d {vix_ratio_d5:+.2f}")
+if vix_asof:
+    _vix_note_parts.append(f"{'FRED ' if vix_src == 'fred' else ''}{_fmt_mmdd(vix_asof)}")
+
 items_stress = [
     {
         "name": "HY OAS",
         "level": level_hy,
         "value": _fmt(hy_bps, " bps", 0),
-        "note": (
-            f"Δ20d {hy_d20:+.0f}bp · 分位 {hy_pct_rank:.0f}%"
-            + (f" · z {hy_z:+.2f}" if hy_z is not None else "")
-            if (hy_d20 is not None and hy_pct_rank is not None)
-            else (f"分位 {hy_pct_rank:.0f}%" if hy_pct_rank is not None else "样本不足")
-        ),
+        "note": " · ".join(_hy_note_parts) if _hy_note_parts else "样本不足",
     },
     {
         "name": "CCC 尾部利差",
         "level": level_ccc,
         "value": _fmt(ccc_bps, " bps", 0),
-        "note": (
-            f"分位 {ccc_pct_rank:.0f}% · CCC/HY "
-            f"{ccc_bps / hy_bps:.1f}x" if (ccc_pct_rank is not None and hy_bps) else "信用金丝雀"
-        ),
+        "note": " · ".join(_ccc_note_parts) if _ccc_note_parts else "信用金丝雀",
     },
     {
         "name": "VIX 期限结构",
         "level": level_vix,
         "value": _fmt(vix_ratio, "x", 2),
-        "note": f"VIX {_fmt(vix_live, '', 1)} / VIX3M {_fmt(vix3m_px, '', 1)}",
-    },
-    {
-        "name": "2s10s 收益率曲线",
-        "level": level_curve,
-        "value": _fmt(curve_2s10s, "%", 2, sign=True),
-        "note": (
-            "倒挂预警" if (curve_2s10s is not None and curve_2s10s < 0)
-            else ("趋平观察" if (curve_2s10s is not None and curve_2s10s < TH["curve_2s10s"]["warn"])
-                  else ("正常陡化" if curve_2s10s is not None else "等待 FRED"))
-        ) + (f" · 日变 {curve_chg * 100:+.0f}bp" if curve_chg is not None else ""),
+        "note": " · ".join(_vix_note_parts),
     },
 ]
 
+_eps_tag = f"EPS {_fmt_mmdd(cfg.get('eps_updated'))}" + (" · 过期>14d" if eps_expired_hard else "")
 items_valuation = [
     {
         "name": "ERP 分位（经验锚）",
         "level": level_erp_pct,
         "value": _fmt(erp_pct, " 分位", 0),
-        "note": f"ERP {_fmt(erp, '%', 2, sign=True)}",
+        "note": f"ERP {_fmt(erp, '%', 2, sign=True)} · {_eps_tag}",
     },
     {
         "name": "10Y 利率缓冲",
         "level": level_erp_buf,
         "value": _fmt(erp_buffer_bp, " bp", 0),
-        "note": "ERP 归零前余量",
+        "note": f"ERP 归零余量 · 10Y {_src_label(tnx_src, tnx_asof)}",
     },
 ]
+
+_bd_val_txt = f"{s5fi:.1f}/{s5th:.1f}%" if (s5fi is not None and s5th is not None) else "未达标/灰"
+_bd_note_txt = (
+    f"50D/200D · as-of {_fmt_mmdd(cfg.get('breadth_as_of', cfg.get('breadth_updated')))}"
+    if breadth_sample_ok
+    else f"样本 {cfg.get('breadth_sample_size', '未自算')} (<90%已置灰)"
+)
+_cta_note_txt = f"触发位 {_fmt_mmdd(cfg.get('cta_updated'))}" + (
+    " · 过期>14d" if cta_expired_hard else (f" · SPX滞后{spx_lag}日" if spx_stale else f" · 减仓 {cta_sell_lvl:,.0f}")
+)
+_aaii_note_txt = f"AAII {_fmt_mmdd(cfg.get('aaii_updated'))}" + (
+    " · 过期>14d" if aaii_expired_hard
+    else (" · 极冷买点" if (aaii_spread is not None and aaii_spread <= TH["aaii"]["low"]) else "")
+)
 
 items_trend = [
     {
         "name": "市场广度",
         "level": level_s5,
-        "value": f"{s5fi:.1f}/{s5th:.1f}%",
-        "note": f"50D/200D · as-of {cfg.get('breadth_as_of', cfg.get('breadth_updated', '-'))}",
+        "value": _bd_val_txt,
+        "note": _bd_note_txt,
     },
     {
         "name": "RSP/SPY 相对强度",
@@ -2356,17 +2637,14 @@ items_trend = [
     {
         "name": "CTA 触发距离",
         "level": level_cta,
-        "value": (
-            f"距反转位 {((float(cfg['cta_neutral_lvl']) / spx_px - 1) * 100):+.1f}%"
-            if spx_px else "N/A"
-        ),
-        "note": f"减仓位 {float(cfg['cta_sell_lvl']):,.0f}",
+        "value": f"距反转位 {cta_dist_neutral_pct:+.1f}%" if cta_dist_neutral_pct is not None else "N/A",
+        "note": _cta_note_txt,
     },
     {
         "name": "AAII 多空差",
         "level": level_aaii,
-        "value": f"{aaii_spread:+.1f} pp",
-        "note": "极冷=逆向买点" if aaii_spread <= TH["aaii"]["low"] else "逆向温度计",
+        "value": f"{aaii_spread:+.1f} pp" if aaii_spread is not None else "N/A",
+        "note": _aaii_note_txt,
     },
 ]
 
@@ -2389,11 +2667,66 @@ all_levels = [it["level"] for it in (items_stress + items_valuation + items_tren
 n_unknown = sum(1 for lv in all_levels if lv == "unknown")
 unknown_names = [it["name"] for it in (items_stress + items_valuation + items_trend) if it["level"] == "unknown"]
 
+# ---- 7.3b 交易行动条规则映射（把三层形容词直接翻译成可执行的仓位/网格动作）----
+_lv_s = layers["stress"]["level"]
+_lv_v = layers["valuation"]["level"]
+_lv_t = layers["trend"]["level"]
 
-# ---- 7.4 距下一档阈值缓冲（比红绿灯更适合制定挂单/对冲计划）----
-def _tone(buf, warn, crit):
+action_chips = []
+if _lv_s == "green" and _lv_v == "green" and _lv_t == "green":
+    act_color = "#10b981"
+    act_headline = "三层共振偏多 → 允许进攻：可加底仓 / 适度使用杠杆"
+    act_detail = "信用宽松、赔率尚可且趋势顺畅，属于高胜率进攻窗口。"
+    action_chips = [("允许加仓", "act-chip-green"), ("网格正常/加密", "act-chip-green"), ("可用杠杆", "act-chip-green")]
+elif _lv_s == "red":
+    act_color = "#ef4444"
+    act_headline = "压力层预警 → 防守优先：网格降密度、停备用格、禁开方向大仓"
+    act_detail = "高收益/CCC 利差或 VIX 期限结构已确认压力，格距建议由 3.5% 放宽至 5–6%，避免单向穿透。"
+    action_chips = [("网格降密度", "act-chip-red"), ("暂停备用格", "act-chip-red"), ("禁加杠杆", "act-chip-red")]
+    if _lv_v == "red":
+        action_chips.append(("赔率极差", "act-chip-red"))
+elif _lv_v == "red":
+    act_color = "#f59e0b"
+    if _lv_t in ("yellow", "red"):
+        if spx_px is not None and spx_px <= cta_sell_lvl:
+            act_headline = "贵且已破 CTA 减仓位 → 禁加杠杆、停做 T、严控下行风险"
+            act_detail = "估值赔率极差叠加系统化卖盘释放，先等抛压出清再恢复做 T。"
+            action_chips = [("禁加杠杆", "act-chip-red"), ("暂停做 T", "act-chip-red"), ("不加底仓", "act-chip-amber")]
+        else:
+            act_headline = "贵但未破位 → 敞口不动、禁加杠杆、只做 T 不加底仓"
+            act_detail = "ERP 处于历史低分位且趋势分化/窄走廊，维持底仓正常做 T，不新加方向性杠杆。"
+            action_chips = [("禁加杠杆", "act-chip-red"), ("只做 T 不加仓", "act-chip-amber"), ("敞口不动", "act-chip-amber")]
+    else:
+        act_headline = "贵但趋势健康 → 禁加杠杆、持仓顺势持有，可用期权对冲利率冲击"
+        act_detail = "信用与广度未坏无需盲目清仓，但赔率偏薄，把风险预算从加杠杆挪到利率防守。"
+        action_chips = [("禁加杠杆", "act-chip-red"), ("持仓顺势", "act-chip-green"), ("正常做 T", "act-chip-green")]
+elif _lv_t == "red":
+    act_color = "#ef4444"
+    act_headline = "趋势转弱 / 触发卖盘 → 减仓防守，暂停逆向加仓"
+    act_detail = "广度跌破红线或 SPX 跌破 CTA 减仓位，等待企稳信号或广度进入冰点区再动手。"
+    action_chips = [("不加底仓", "act-chip-red"), ("收紧止损", "act-chip-red")]
+else:
+    act_color = "#3b82f6"
+    act_headline = "中性震荡 → 维持核心敞口，控制节奏、高抛低吸做 T"
+    act_detail = "各层未见极端共振，按既有仓位纪律执行即可，重点盯紧下方缓冲表最窄的触发线。"
+    action_chips = [("维持敞口", "act-chip-amber"), ("正常做 T", "act-chip-green"), ("控杠杆", "act-chip-amber")]
+
+_act_cautions = []
+if n_unknown >= 2:
+    _act_cautions.append(f"{n_unknown} 项指标缺失")
+if spx_stale:
+    _act_cautions.append(f"SPX 滞后 {spx_lag} 个交易日（{_src_label(spx_src, spx_asof)}）")
+if shutdown_days_left is not None and 0 <= shutdown_days_left <= 3:
+    _act_cautions.append(f"距停摆截止仅 {shutdown_days_left} 天，慎开高杠杆短线期权")
+if _act_cautions:
+    act_detail += " ｜ ⚠️ 提示：" + "；".join(_act_cautions) + "。"
+
+
+# ---- 7.4 距下一档阈值缓冲（统一使用 BUF_BANDS + 统一 CTA 百分比口径）----
+def _tone(buf, band_key):
     if buf is None:
         return "buf-tight"
+    warn, crit = BUF_BANDS[band_key]
     if buf >= warn:
         return "buf-wide"
     if buf >= crit:
@@ -2404,7 +2737,7 @@ def _tone(buf, warn, crit):
 buffer_rows = []
 
 
-def _add_row(name, cur_txt, next_txt, buf, buf_txt, tone, meaning):
+def _add_row(name, cur_txt, next_txt, buf_txt, tone, meaning):
     buffer_rows.append(
         {"name": name, "cur": cur_txt, "next": next_txt,
          "buf": buf_txt, "tone": tone, "meaning": meaning}
@@ -2412,80 +2745,86 @@ def _add_row(name, cur_txt, next_txt, buf, buf_txt, tone, meaning):
 
 
 if erp is not None:
+    _erp_buf_txt = f"{erp_buffer_bp:+.0f} bp" if erp_buffer_bp >= 0 else f"已负溢价 {abs(erp_buffer_bp):.0f} bp"
     _add_row(
         "ERP 转负溢价", _fmt(erp, "%", 2, sign=True), "0.00%",
-        erp_buffer_bp, f"{erp_buffer_bp:+.0f} bp",
-        _tone(erp_buffer_bp, TH["erp_buffer"]["warn"], TH["erp_buffer"]["crit"]),
+        _erp_buf_txt, _tone(erp_buffer_bp, "erp_buffer"),
         "10Y 再上行这么多，股票盈利收益率将低于无风险利率",
     )
 if erp_pct is not None:
+    _ep_diff = erp_pct - TH["erp_pct"]["crit"]
+    _ep_txt = (
+        f"距红线 +{_ep_diff:.0f} 分位" if _ep_diff >= 0
+        else f"已低于红线 {abs(_ep_diff):.0f} 分位"
+    )
     _add_row(
-        "ERP 分位进红区", f"{erp_pct:.0f} 分位", "20 分位",
-        erp_pct - TH["erp_pct"]["crit"], f"{erp_pct - TH['erp_pct']['crit']:+.0f} 分位",
-        _tone(erp_pct - TH["erp_pct"]["crit"], 15, 5),
-        "跌到 20 分位以下即视为赔率极差",
+        "ERP 分位进红区", f"{erp_pct:.0f} 分位", f"{TH['erp_pct']['crit']:.0f} 分位",
+        _ep_txt, _tone(_ep_diff, "erp_pct"),
+        "跌到 20 分位以下即视为赔率极差（禁加杠杆）",
     )
 if hy_bps is not None:
+    _hy_diff = TH["hy_oas"]["crit"] - hy_bps
+    _hy_txt = f"{_hy_diff:+.0f} bp" if _hy_diff >= 0 else f"已超出 {abs(_hy_diff):.0f} bp"
     _add_row(
         "HY OAS 进压力区", f"{hy_bps:.0f} bps", f"{TH['hy_oas']['crit']:.0f} bps",
-        TH["hy_oas"]["crit"] - hy_bps, f"{TH['hy_oas']['crit'] - hy_bps:+.0f} bp",
-        _tone(TH["hy_oas"]["crit"] - hy_bps, 100, 40),
+        _hy_txt, _tone(_hy_diff, "hy_oas"),
         "利差走阔到这里，网格应降密度、停止加仓",
     )
 if ccc_bps is not None:
+    _ccc_diff = TH["ccc_oas"]["crit"] - ccc_bps
+    _ccc_txt = f"{_ccc_diff:+.0f} bp" if _ccc_diff >= 0 else f"已超出 {abs(_ccc_diff):.0f} bp"
     _add_row(
         "CCC 尾部利差进红区", f"{ccc_bps:.0f} bps", f"{TH['ccc_oas']['crit']:.0f} bps",
-        TH["ccc_oas"]["crit"] - ccc_bps, f"{TH['ccc_oas']['crit'] - ccc_bps:+.0f} bp",
-        _tone(TH["ccc_oas"]["crit"] - ccc_bps, 300, 100),
+        _ccc_txt, _tone(_ccc_diff, "ccc_oas"),
         "尾部发行人再融资失败是最早的违约前兆",
     )
 if hy_d20 is not None:
+    _d20_diff = TH["hy_d20"]["crit"] - hy_d20
+    _d20_txt = f"{_d20_diff:+.0f} bp" if _d20_diff >= 0 else f"已超出 {abs(_d20_diff):.0f} bp"
     _add_row(
         "HY OAS 20 日动量告警", f"Δ20d {hy_d20:+.0f} bp", f"+{TH['hy_d20']['crit']:.0f} bp",
-        TH["hy_d20"]["crit"] - hy_d20, f"{TH['hy_d20']['crit'] - hy_d20:+.0f} bp",
-        _tone(TH["hy_d20"]["crit"] - hy_d20, 30, 10),
+        _d20_txt, _tone(_d20_diff, "hy_d20"),
         "快速走阔往往领先股市下跌 2–6 周",
     )
-if curve_2s10s is not None:
-    _c_buf_bp = curve_2s10s * 100.0
+if s5fi is not None:
+    _s5_diff = s5fi - TH["s5fi"]["crit"]
+    _s5_txt = f"{_s5_diff:+.1f} pp" if _s5_diff >= 0 else f"已低于红线 {abs(_s5_diff):.1f} pp"
     _add_row(
-        "2s10s 曲线倒挂线", f"{curve_2s10s:+.2f}%", "0.00%",
-        _c_buf_bp, f"{_c_buf_bp:+.0f} bp",
-        _tone(_c_buf_bp, 25, 0),
-        "跌破 0% 进入倒挂，是宏观周期与衰退预期的领先警示",
+        "$S5FI 进红区", f"{s5fi:.1f}%", f"{TH['s5fi']['crit']:.0f}%",
+        _s5_txt, _tone(_s5_diff, "s5fi"),
+        "跌破红线即广度转弱；反过来 <25% 才是逆向抄底区",
     )
-_add_row(
-    "$S5FI 进红区", f"{s5fi:.1f}%", f"{TH['s5fi']['crit']:.0f}%",
-    s5fi - TH["s5fi"]["crit"], f"{s5fi - TH['s5fi']['crit']:+.1f} pp",
-    _tone(s5fi - TH["s5fi"]["crit"], 20, 8),
-    "跌破红线即广度转弱；反过来 <25% 才是逆向抄底区",
-)
-if spx_px:
-    # 注意：tone 必须用「百分比距离」比较，不能用点数（264 点 vs 3% 会恒判为"宽"）
-    _d_down = (spx_px / float(cfg["cta_sell_lvl"]) - 1.0) * 100.0
-    _d_up = (float(cfg["cta_neutral_lvl"]) / spx_px - 1.0) * 100.0
-    _add_row(
-        "SPX → CTA 减仓位", f"{spx_px:,.0f}", f"{float(cfg['cta_sell_lvl']):,.0f}",
-        _d_down, f"{-_d_down:+.2f}%",
-        "buf-crit" if _d_down <= 1.0 else ("buf-tight" if _d_down <= 3.0 else "buf-wide"),
-        "跌破触发机械减仓，是唯一实时的资金流阈值",
+if spx_px is not None:
+    # 统一使用 (阈值/现价 - 1)*100：负数表示标普还需跌 X%，正数表示还需涨 X%
+    _spx_cur_lbl = f"{spx_px:,.0f}" + (f" (滞后{spx_lag}日)" if spx_stale else "")
+    _down_room = -cta_dist_sell_pct   # 正值 = 距离跌破还有多少 % 缓冲
+    _sell_tone = "buf-stale" if (spx_stale or cta_expired_hard) else _tone(_down_room, "cta_down")
+    _neut_tone = "buf-stale" if (spx_stale or cta_expired_hard) else (
+        "buf-tight" if 0 <= cta_dist_neutral_pct <= BUF_BANDS["cta_up"][0] else "buf-wide"
     )
     _add_row(
-        "SPX → CTA 反转位", f"{spx_px:,.0f}", f"{float(cfg['cta_neutral_lvl']):,.0f}",
-        _d_up, f"{_d_up:+.2f}%",
-        "buf-tight" if 0 <= _d_up <= 3.0 else "buf-wide",
-        "突破后空头回补 + 追涨买盘共振",
+        "SPX → CTA 减仓位", _spx_cur_lbl, f"{cta_sell_lvl:,.0f}",
+        f"{cta_dist_sell_pct:+.2f}%", _sell_tone,
+        f"标普再跌 {abs(cta_dist_sell_pct):.2f}% 触发机械减仓（源：{_src_label(spx_src, spx_asof)}）"
+        if cta_dist_sell_pct < 0 else "已跌破减仓位，机械卖盘释放中",
+    )
+    _add_row(
+        "SPX → CTA 反转位", _spx_cur_lbl, f"{cta_neutral_lvl:,.0f}",
+        f"{cta_dist_neutral_pct:+.2f}%", _neut_tone,
+        f"标普再涨 {cta_dist_neutral_pct:.2f}% 触发空头回补 + 追买共振"
+        if cta_dist_neutral_pct > 0 else "已站上反转位，多头顺势窗口",
     )
 if poly_prob is not None:
+    _sh_diff = TH["shutdown"]["crit"] - poly_prob
+    _sh_txt = f"{_sh_diff:+.0f} pp" if _sh_diff >= 0 else f"已超出 {abs(_sh_diff):.0f} pp"
     _add_row(
         "停摆概率进红区", f"{poly_prob:.0f}%", f"{TH['shutdown']['crit']:.0f}%",
-        TH["shutdown"]["crit"] - poly_prob, f"{TH['shutdown']['crit'] - poly_prob:+.0f} pp",
-        _tone(TH["shutdown"]["crit"] - poly_prob, 20, 8),
+        _sh_txt, _tone(_sh_diff, "shutdown"),
         "破 50% 通常伴随 VIX 脉冲与短端波动",
     )
 
 # =========================================================
-# 8. 顶部状态栏 + 三层状态 + 事件条 + Hero KPI + 缓冲表
+# 8. 顶部状态栏 + 三层状态 + 行动条 + 事件/周期 + Hero KPI + 缓冲表
 # =========================================================
 
 sync_chip = "CLOUD SYNC" if storage_mode == "github" else "LOCAL MODE"
@@ -2495,7 +2834,7 @@ topbar_html = (
     f'<div class="term-title-wrap">'
     f'<div class="live-pulse"></div>'
     f'<div><div class="term-title">US MACRO &amp; MARKET REGIME MONITOR</div>'
-    f'<div class="term-sub">三层状态 · 信用压力 / 估值赔率 / 趋势资金 · 事件条独立</div></div>'
+    f'<div class="term-sub">三层状态 · 信用压力 / 估值赔率 / 趋势资金 · 周期背景与事件条独立</div></div>'
     f'</div>'
     f'<div class="term-clocks mono">'
     f'<div class="clock-chip"><span>{now_ny.tzname() or "NY"}</span>{now_ny.strftime("%Y-%m-%d %H:%M")}</div>'
@@ -2505,16 +2844,40 @@ topbar_html = (
 )
 st.markdown(topbar_html, unsafe_allow_html=True)
 
-# 数据质量提示：unknown ≥ 2 或某层完全无有效样本时明确告知，不再默认当成"没问题"
+# ---- 交易行动条（把三层状态直接映射为可执行开关）----
+_chips_html = "".join(
+    f'<span class="act-chip {cls}">{txt}</span>' for txt, cls in action_chips
+)
+st.markdown(
+    f'<div class="action-bar" style="--act-color:{act_color};">'
+    f'<div class="act-left">'
+    f'<div class="act-head"><span class="act-tag">交易行动指引</span>'
+    f'<span class="act-title">{act_headline}</span></div>'
+    f'<div class="act-sub">{act_detail}</div>'
+    f'</div>'
+    f'<div class="act-chips">{_chips_html}</div>'
+    f'</div>',
+    unsafe_allow_html=True,
+)
+
+# 数据质量提示：unknown ≥ 2 或某层无有效样本，或核心行情已降级滞后时明确提醒
 _layer_empty = [LAYER_META[k]["cn"] for k in layers if layers[k]["valid"] == 0]
-if n_unknown >= 2 or _layer_empty:
-    _detail = "、".join(unknown_names) if unknown_names else "全部指标"
-    _msg = f"共 {n_unknown} 项指标取不到数据（{_detail}），已置灰且不计入分层判定，请勿把灰灯读成绿灯。"
-    if _layer_empty:
-        _msg += f" 其中「{'、'.join(_layer_empty)}」整层无有效样本。"
+if n_unknown >= 2 or _layer_empty or spx_stale:
+    _warns = []
+    if n_unknown >= 2 or _layer_empty:
+        _detail = "、".join(unknown_names) if unknown_names else "全部指标"
+        _w = f"共 {n_unknown} 项指标缺失或过期（{_detail}），已置灰且不计入分层判定。"
+        if _layer_empty:
+            _w += f" 其中「{'、'.join(_layer_empty)}」整层无有效样本。"
+        _warns.append(_w)
+    if spx_stale:
+        _warns.append(
+            f"主行情源受限，当前 SPX 为 {_src_label(spx_src, spx_asof)}（滞后 {spx_lag} 个交易日），"
+            "ERP 与 CTA 距离均基于历史收盘测算，盘中决策请注意核对实时价。"
+        )
     st.markdown(
-        f'<div class="data-warn"><span class="dw-tag">数据不全</span>'
-        f'<span>{_msg}</span></div>',
+        f'<div class="data-warn"><span class="dw-tag">数据口径提醒</span>'
+        f'<span>{" ｜ ".join(_warns)}</span></div>',
         unsafe_allow_html=True,
     )
 
@@ -2592,7 +2955,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ---- 事件条（独立于三层判定）----
+# ---- 事件条 + 2s10s 宏观周期背景（双栏独立，均不参与三层投票）----
 _days_txt = f"{shutdown_days_left}" if shutdown_days_left is not None else "N/A"
 if shutdown_days_left is not None and shutdown_days_left < 0:
     _days_txt = "已过"
@@ -2606,36 +2969,59 @@ if poly_matched and poly_matched.get("question"):
 else:
     _poly_q = "未匹配到与设定截止日相符的合约，概率置灰（不再默认当低风险）"
 
+_cyc_col = LEVEL_HEX.get(curve_state["level"], "#64748b")
+_cyc_val = _fmt(curve_2s10s, "%", 2, sign=True)
+_cyc_d20 = f"Δ20d {curve_d20_bp:+.0f}bp" if curve_d20_bp is not None else ""
+_cyc_sub = curve_state["detail"] + (f" · {_cyc_d20}" if _cyc_d20 else "")
+
 st.markdown(
+    f'<div class="event-cycle-grid">'
     f'<div class="event-strip">'
     f'<div>'
     f'<span class="ev-tag">事件条 · 不参与分层判定</span>'
-    f'<div class="ev-main" style="margin-top:5px;">联邦政府停摆 · 截止 {cfg["shutdown_deadline"]}</div>'
+    f'<div class="ev-main" style="margin-top:5px;">联邦政府停摆 · 截止 {cfg["shutdown_deadline"]}（按美东日历）</div>'
     f'<div class="ev-q">{_poly_q}</div>'
     f'</div>'
-    f'<div style="display:flex;gap:22px;align-items:center;">'
+    f'<div style="display:flex;gap:18px;align-items:center;">'
     f'<div style="text-align:right;"><div class="ev-num" style="color:{LEVEL_HEX[level_shut]};">{_prob_txt}</div>'
     f'<div class="ev-q">YES 隐含概率</div></div>'
     f'<div style="text-align:right;"><div class="ev-num" style="color:#f87171;">{_days_txt}</div>'
     f'<div class="ev-q">距截止天数</div></div>'
-    f'</div></div>',
+    f'</div></div>'
+
+    f'<div class="cycle-strip" style="--cyc-color:{_cyc_col};">'
+    f'<div>'
+    f'<span class="cy-tag">宏观周期背景 · 2s10s 状态机（不投票）</span>'
+    f'<div class="ev-main" style="margin-top:5px;">2s10s 收益率曲线 · <b style="color:{_cyc_col};">{curve_state["stage"]}</b></div>'
+    f'<div class="ev-q">{_cyc_sub}</div>'
+    f'</div>'
+    f'<div style="text-align:right;">'
+    f'<div class="ev-num mono" style="color:{_cyc_col};">{_cyc_val}</div>'
+    f'<div class="ev-q">T10Y2Y · {_fmt_mmdd(curve_dt)}</div>'
+    f'</div></div>'
+    f'</div>',
     unsafe_allow_html=True,
 )
 
-# ---- Hero KPI ----
+# ---- Hero KPI（透明展示数据来源与滞后状态）----
 spx_str = f"{spx_px:,.2f}" if spx_px is not None else "N/A"
+spx_src_html = _src_label(spx_src, spx_asof) + (f'<span class="stale-badge">滞后{spx_lag}日</span>' if spx_stale else "")
 tnx_str = f"{tnx_yield:.2f}%" if tnx_yield is not None else "N/A"
-tnx_note = "FRED 定盘" if tnx_from_fred else f"已对 DGS10 校验（{dgs10_fred:.2f}%）" if dgs10_fred else "Yahoo 实时"
-real_str = f"实际利率 {real_rate:.2f}%" if real_rate is not None else tnx_note
+tnx_src_html = (
+    f"FRED 定盘 {_fmt_mmdd(tnx_asof)}" if tnx_from_fred
+    else (f"实际利率 {real_rate:.2f}% · {_src_label(tnx_src, tnx_asof)}" if real_rate is not None else _src_label(tnx_src, tnx_asof))
+) + (f'<span class="stale-badge">滞后{tnx_lag}日</span>' if tnx_stale else "")
 hy_str = f"{hy_bps:.0f} bps" if hy_bps is not None else "N/A"
 hy_delta_html = (
     f'<span class="{"delta-down" if hy_chg > 0 else "delta-up"} mono">{hy_chg * 100:+.0f} bps</span>'
-    f' <span>({hy_dt})</span>'
+    f' <span>({_fmt_mmdd(hy_dt)})</span>'
     if hy_chg is not None else '<span class="delta-neutral">等待 FRED</span>'
 )
 vix_str = f"{vix_live:.2f}" if vix_live is not None else "N/A"
 vix_ratio_str = f"{vix_ratio:.2f}x" if vix_ratio is not None else "N/A"
+vix_src_note = f"3M比 {vix_ratio_str} · {_src_label(vix_src, vix_asof)}" + (f'<span class="stale-badge">滞后{vix_lag}日</span>' if vix_stale else "")
 dbmf_str = f"${dbmf_px:.2f}" if dbmf_px is not None else "N/A"
+dbmf_src_note = _src_label(dbmf_src, dbmf_asof) if dbmf_px is not None else "趋势净值"
 
 _overview_rows = []
 for _k in ("stress", "valuation", "trend"):
@@ -2649,44 +3035,42 @@ for _k in ("stress", "valuation", "trend"):
 
 hero_html = (
     f'<div class="hero-grid">'
-    # 1. 三层概览（取代原来的单一 regime_score）
     f'<div class="kpi-card" style="--accent:#3b82f6;">'
     f'<div class="kpi-label">三层状态概览（无综合分）</div>'
     f'<div class="layer-mini">{"".join(_overview_rows)}</div>'
     f'<div class="kpi-sub mono" style="margin-top:7px;">'
-    f'<span style="color:#94a3b8;">判定项 {len(all_levels) - n_unknown}/{len(all_levels)} · 缺失 {n_unknown}</span></div>'
+    f'<span style="color:#94a3b8;">有效 {len(all_levels) - n_unknown}/{len(all_levels)} · 置灰 {n_unknown}</span></div>'
     f'</div>'
-    # 2. S&P 500
+
     f'<div class="kpi-card" style="--accent:#3b82f6;">'
     f'<div class="kpi-label">S&amp;P 500 (^GSPC)</div>'
     f'<div class="kpi-val mono">{spx_str}</div>'
-    f'<div class="kpi-sub">{fmt_delta_span(spx_chg)} <span>盘中 / 收盘</span></div>'
+    f'<div class="kpi-sub">{fmt_delta_span(spx_chg)} <span>{spx_src_html}</span></div>'
     f'</div>'
-    # 3. 10Y
+
     f'<div class="kpi-card" style="--accent:#06b6d4;">'
     f'<div class="kpi-label">10Y 美债收益率 (^TNX)</div>'
     f'<div class="kpi-val mono">{tnx_str}</div>'
-    f'<div class="kpi-sub">{fmt_delta_span(tnx_chg, "%", invert=True)} <span>{real_str}</span></div>'
+    f'<div class="kpi-sub">{fmt_delta_span(tnx_chg, "%", invert=True)} <span>{tnx_src_html}</span></div>'
     f'</div>'
-    # 4. HY OAS
+
     f'<div class="kpi-card" style="--accent:#f59e0b;">'
     f'<div class="kpi-label">HY OAS 信用利差</div>'
     f'<div class="kpi-val mono">{hy_str}</div>'
     f'<div class="kpi-sub">{hy_delta_html}'
-    f'{" <span>· " + _arch_label + "分位 " + f"{hy_pct_rank:.0f}%" + "</span>" if hy_pct_rank is not None else ""}</div>'
+    f'{" <span>· 分位 " + f"{hy_pct_rank:.0f}%" + "</span>" if hy_pct_rank is not None else ""}</div>'
     f'</div>'
-    # 5. VIX + 期限结构
+
     f'<div class="kpi-card" style="--accent:#ef4444;">'
     f'<div class="kpi-label">VIX / 期限结构</div>'
     f'<div class="kpi-val mono">{vix_str}</div>'
-    f'<div class="kpi-sub">{fmt_delta_span(vix_chg, "%", invert=True)} '
-    f'<span>VIX/VIX3M {vix_ratio_str}</span></div>'
+    f'<div class="kpi-sub">{fmt_delta_span(vix_chg, "%", invert=True)} <span>{vix_src_note}</span></div>'
     f'</div>'
-    # 6. DBMF
+
     f'<div class="kpi-card" style="--accent:#a855f7;">'
     f'<div class="kpi-label">DBMF (CTA 代理 ETF)</div>'
     f'<div class="kpi-val mono">{dbmf_str}</div>'
-    f'<div class="kpi-sub">{fmt_delta_span(dbmf_chg)} <span>趋势净值，仅背景参考</span></div>'
+    f'<div class="kpi-sub">{fmt_delta_span(dbmf_chg)} <span>{dbmf_src_note}</span></div>'
     f'</div>'
     f'</div>'
 )
@@ -2866,7 +3250,7 @@ with row1_r:
             ymax = max(fwd_pe, cfg["pe_5y_avg"], cfg["pe_10y_avg"]) * 1.22
             fig_pe.update_yaxes(range=[0, ymax])
             apply_terminal_chart_style(fig_pe, height=205, y_title="P/E (x)")
-            st.plotly_chart(fig_pe, use_container_width=True)
+            st.plotly_chart(fig_pe, width="stretch")
         else:
             st.info("等待标普 500 行情加载以计算实时远期市盈率。")
 
@@ -2967,7 +3351,7 @@ with row2_l:
                 )
             fig_oas.add_hline(y=450, line_dash="dash", line_color="#ef4444", annotation_text="压力线 450 bps", annotation_font_color="#f87171")
             apply_terminal_chart_style(fig_oas, height=230, y_title="bps")
-            st.plotly_chart(fig_oas, use_container_width=True)
+            st.plotly_chart(fig_oas, width="stretch")
         else:
             st.warning("尚未获取到 FRED OAS 数据，请检查云端 Secrets 中的 `FRED_API_KEY`。")
 
@@ -3020,7 +3404,11 @@ with row2_l:
 
 with row2_r:
     with st.container(border=True):
-        brd_pill_txt = "● 广度健康" if sig_brd == "green" else ("● 结构分化" if sig_brd == "yellow" else "● 广度转弱/冰点")
+        brd_pill_txt = {
+            "green": "● 广度健康",
+            "yellow": "● 结构分化",
+            "red": "● 广度转弱/冰点",
+        }.get(sig_brd, "● 样本不足 / 置灰")
         st.markdown(
             render_mod_head(
                 "03 / MARKET BREADTH · AUTO DAILY 06:30",
@@ -3034,16 +3422,20 @@ with row2_r:
             unsafe_allow_html=True,
         )
 
-        c50 = LEVEL_HEX[grade_low_bad(float(cfg["s5fi_50d"]), "s5fi")]
-        c200 = LEVEL_HEX[grade_low_bad(float(cfg["s5th_200d"]), "s5th")]
+        c50 = LEVEL_HEX[grade_low_bad(s5fi, "s5fi")]
+        c200 = LEVEL_HEX[grade_low_bad(s5th, "s5th")]
+        _s5fi_disp = f"{s5fi:.2f}%" if s5fi is not None else (f"{s5fi_raw:.2f}% (样本不足)" if s5fi_raw is not None else "N/A")
+        _s5th_disp = f"{s5th:.2f}%" if s5th is not None else (f"{s5th_raw:.2f}% (样本不足)" if s5th_raw is not None else "N/A")
+        _s5fi_w = min(max(s5fi or 0.0, 0.0), 100.0)
+        _s5th_w = min(max(s5th or 0.0, 0.0), 100.0)
         st.markdown(
             f'<div class="prog-row">'
-            f'<div class="prog-head"><span><b>$S5FI</b> 站上 50 日均线比例（中短期动能）</span><span class="mono" style="color:{c50};font-weight:700;">{cfg["s5fi_50d"]:.2f}%</span></div>'
-            f'<div class="prog-track"><div class="prog-fill" style="width:{min(max(cfg["s5fi_50d"],0),100):.1f}%;background:{c50};"></div></div>'
+            f'<div class="prog-head"><span><b>$S5FI</b> 站上 50 日均线比例（中短期动能）</span><span class="mono" style="color:{c50};font-weight:700;">{_s5fi_disp}</span></div>'
+            f'<div class="prog-track"><div class="prog-fill" style="width:{_s5fi_w:.1f}%;background:{c50};"></div></div>'
             f'</div>'
             f'<div class="prog-row">'
-            f'<div class="prog-head"><span><b>$S5TH</b> 站上 200 日均线比例（长期牛熊线）</span><span class="mono" style="color:{c200};font-weight:700;">{cfg["s5th_200d"]:.2f}%</span></div>'
-            f'<div class="prog-track"><div class="prog-fill" style="width:{min(max(cfg["s5th_200d"],0),100):.1f}%;background:{c200};"></div></div>'
+            f'<div class="prog-head"><span><b>$S5TH</b> 站上 200 日均线比例（长期牛熊线）</span><span class="mono" style="color:{c200};font-weight:700;">{_s5th_disp}</span></div>'
+            f'<div class="prog-track"><div class="prog-fill" style="width:{_s5th_w:.1f}%;background:{c200};"></div></div>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -3072,37 +3464,43 @@ with row2_r:
                     )
                 )
                 apply_terminal_chart_style(fig_br, height=200, y_title="RSP/SPY")
-                st.plotly_chart(fig_br, use_container_width=True)
+                st.plotly_chart(fig_br, width="stretch")
         else:
             st.info("未获取到 RSP / SPY 历史序列。")
 
-        # 判据用 TH 单一真源；并修掉原来「yellow 分支忽略 s5th」的漏洞
-        _s5fi_v, _s5th_v = float(cfg["s5fi_50d"]), float(cfg["s5th_200d"])
-        if _s5fi_v < 25:
+        # 判据用 TH 单一真源；样本未达 90% 或缺失时明确提示置灰
+        if s5fi is None or s5th is None:
             brd_sig_txt = (
-                f"$S5FI 已跌至 {_s5fi_v:.1f}% 极端冰点区，市场出现无差别超卖；"
-                "历史上该区域常孕育高赔率左侧反弹，网格可在此加密而非降密度。"
-            )
-        elif _s5fi_v >= TH["s5fi"]["warn"] and _s5th_v >= TH["s5th"]["warn"]:
-            extra = (
-                "且 RSP/SPY 位于 20 日均线上方，资金正向中小盘健康扩散。"
-                if (rsp_spy_dev_pct or 0) > TH["rsp_spy"]["warn"]
-                else "但 RSP/SPY 仍在 20 日均线下方，需留意行情重新缩回少数权重。"
-            )
-            brd_sig_txt = (
-                f"50/200 日线广度均过 {TH['s5fi']['warn']:.0f}%"
-                f"（{_s5fi_v:.1f}% / {_s5th_v:.1f}%），多头基础扎实，{extra}"
-            )
-        elif _s5th_v < TH["s5th"]["crit"]:
-            brd_sig_txt = (
-                f"长期广度已转弱（200日线仅 {_s5th_v:.1f}%），即使 50 日线还在 {_s5fi_v:.1f}%，"
-                "也说明多数个股已跌破长期趋势线——这是分化后期的典型形态，减密度优先。"
+                f"当前广度样本为「{cfg.get('breadth_sample_size', '未记录')}」，未满足 90% 有效覆盖门槛或数据缺失，"
+                "已自动置灰并退出趋势层投票；请先运行每日广度自算任务。"
             )
         else:
-            brd_sig_txt = (
-                f"当前广度处于中性分化期（50日 {_s5fi_v:.1f}% / 200日 {_s5th_v:.1f}%），"
-                "需严防“指数虚强、个股走弱”的顶背离，选股上向强趋势板块聚焦。"
-            )
+            _s5fi_v, _s5th_v = s5fi, s5th
+            if _s5fi_v < 25:
+                brd_sig_txt = (
+                    f"$S5FI 已跌至 {_s5fi_v:.1f}% 极端冰点区，市场出现无差别超卖；"
+                    "历史上该区域常孕育高赔率左侧反弹，网格可在此加密而非降密度。"
+                )
+            elif _s5fi_v >= TH["s5fi"]["warn"] and _s5th_v >= TH["s5th"]["warn"]:
+                extra = (
+                    "且 RSP/SPY 位于 20 日均线上方，资金正向中小盘健康扩散。"
+                    if (rsp_spy_dev_pct or 0) > TH["rsp_spy"]["warn"]
+                    else "但 RSP/SPY 仍在 20 日均线下方，需留意行情重新缩回少数权重。"
+                )
+                brd_sig_txt = (
+                    f"50/200 日线广度均过 {TH['s5fi']['warn']:.0f}%"
+                    f"（{_s5fi_v:.1f}% / {_s5th_v:.1f}%），多头基础扎实，{extra}"
+                )
+            elif _s5th_v < TH["s5th"]["crit"]:
+                brd_sig_txt = (
+                    f"长期广度已转弱（200日线仅 {_s5th_v:.1f}%），即使 50 日线还在 {_s5fi_v:.1f}%，"
+                    "也说明多数个股已跌破长期趋势线——这是分化后期的典型形态，减密度优先。"
+                )
+            else:
+                brd_sig_txt = (
+                    f"当前广度处于中性分化期（50日 {_s5fi_v:.1f}% / 200日 {_s5th_v:.1f}%），"
+                    "需严防“指数虚强、个股走弱”的顶背离，选股上向强趋势板块聚焦。"
+                )
 
         if div_signals:
             brd_sig_txt += " ｜ 已检出：" + "；".join(div_signals) + "。"
@@ -3212,7 +3610,11 @@ with row3_l:
 with row3_r:
     with st.container(border=True):
         aaii_due = is_admin and freshness["aaii"]["is_due"]
-        aaii_pill_txt = "● 已到期需更新" if aaii_due else ("● 情绪过热" if sig_aaii == "red" else ("● 温和偏多" if sig_aaii == "yellow" else "● 情绪健康"))
+        aaii_pill_txt = "● 已到期需更新" if aaii_due else {
+            "green": "● 情绪健康",
+            "yellow": "● 情绪偏热",
+            "red": "● 情绪过热",
+        }.get(sig_aaii, "● 已过期 / 置灰")
         aaii_pill_cls = "pill-red" if aaii_due else pill_cls(sig_aaii)
         st.markdown(
             render_mod_head(
@@ -3273,7 +3675,7 @@ with row3_r:
         fig_aaii.add_hline(y=37.5, line_dash="dot", line_color="#94a3b8", annotation_text="看涨历史均值 37.5%", annotation_font_color="#cbd5e1")
         fig_aaii.update_yaxes(range=[0, max(cfg["aaii_bullish"], cfg["aaii_neutral"], cfg["aaii_bearish"], 45) * 1.25])
         apply_terminal_chart_style(fig_aaii, height=175, y_title="%")
-        st.plotly_chart(fig_aaii, use_container_width=True)
+        st.plotly_chart(fig_aaii, width="stretch")
 
         _bull, _bear, _neut = (
             float(cfg["aaii_bullish"]), float(cfg["aaii_bearish"]), float(cfg["aaii_neutral"])
@@ -3370,7 +3772,7 @@ with st.container(border=True):
             )
         )
         fig_gauge.update_layout(paper_bgcolor="rgba(0,0,0,0)", height=225, margin=dict(l=14, r=14, t=30, b=8))
-        st.plotly_chart(fig_gauge, use_container_width=True)
+        st.plotly_chart(fig_gauge, width="stretch")
 
     with c_chart:
         if "DBMF" in hist_map:
@@ -3391,7 +3793,7 @@ with st.container(border=True):
                 )
             )
             apply_terminal_chart_style(fig_cta, height=225, y_title="DBMF ($)")
-            st.plotly_chart(fig_cta, use_container_width=True)
+            st.plotly_chart(fig_cta, width="stretch")
         else:
             st.info("未获取到 DBMF 历史行情。")
 
