@@ -1,0 +1,19 @@
+[
+  {
+    "date": "2026-12-07",
+    "stress": "red",
+    "valuation": "red",
+    "trend": "yellow",
+    "items": {
+      "hy": "yellow",
+      "ccc": "red",
+      "vix": "green",
+      "erp_pct": "red",
+      "erp_buf": "yellow",
+      "breadth": "green",
+      "rsp_spy": "green",
+      "cta": "yellow",
+      "aaii": "green"
+    }
+  }
+]
