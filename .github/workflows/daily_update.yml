@@ -2,8 +2,14 @@ name: Daily S&P 500 Breadth & FRED Archive
 
 on:
   schedule:
-    # UTC Mon-Fri 22:30 = Beijing/Singapore Tue-Sat 06:30 (After US Market Close)
+    # 主触发：UTC Mon-Fri 22:30 = 北京时间 Tue-Sat 06:30（美股收盘后）
     - cron: '30 22 * * 1-5'
+    # 冗余重试：GitHub 的 schedule 是「尽力而为」，会排队延迟、也可能整次跳过且不补跑。
+    # 本仓库实际证据：12-05 那一次晚了 5 小时 16 分；12-08 06:30 那一次直接没发生。
+    # 因为 update_state_history() 按 breadth_as_of 日期去重，重复跑只会覆盖同一天，
+    # 不会产生重复记录，所以多加两个时点几乎零成本。
+    - cron: '30 2 * * 2-6'    # UTC 02:30 = 北京 10:30
+    - cron: '30 12 * * 1-5'   # UTC 12:30 = 北京 20:30
   workflow_dispatch:
 
 permissions:
