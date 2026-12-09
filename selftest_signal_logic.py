@@ -11,7 +11,7 @@ tree = ast.parse(io.open(SRC, encoding="utf-8").read())
 WANT = {
     "erp_percentile", "grade_high_bad", "grade_low_bad", "worst_of", "pill_cls",
     "normalize_tnx", "_dates_in_text", "_match_market_by_deadline", "summarize_layer",
-    "pct_nudge",
+    "pct_nudge", "grade_real10", "classify_rate_driver", "apply_trend_cap",
 }
 
 TH = {
@@ -21,9 +21,11 @@ TH = {
     "vix_ratio": {"warn": 1.00, "crit": 1.10, "unit": "x"},
     "erp_pct": {"warn": 35.0, "crit": 20.0, "unit": "分位"},
     "erp_buffer": {"warn": 100.0, "crit": 40.0, "unit": "bp"},
+    "real10": {"warn": 90.0, "crit": 95.0, "unit": "分位"},
+    "real10_d20": {"warn": 25.0, "crit": 40.0, "unit": "bp"},
     "s5fi": {"warn": 55.0, "crit": 40.0, "unit": "%"},
     "s5th": {"warn": 55.0, "crit": 40.0, "unit": "%"},
-    "rsp_spy": {"warn": 0.0, "crit": -1.0, "unit": "%"},
+    "rsp_spy": {"warn": -1.0, "crit": -2.0, "unit": "%"},
     "aaii": {"warn": 20.0, "crit": 30.0, "unit": "pp", "low": -25.0},
     "shutdown": {"warn": 25.0, "crit": 50.0, "unit": "%"},
 }
@@ -145,13 +147,23 @@ check("PE", round(pe, 2), 17.65)
 check("ERP", round(erp, 3), 0.586)
 check("ERP 分位", pct, 13.7)
 check("估值层：ERP 分位 -> red", ns["grade_low_bad"](pct, "erp_pct"), "red")
-check("估值层：缓冲 59bp -> yellow", ns["grade_low_bad"](round(erp * 100), "erp_buffer"), "yellow")
+
+# 回归：旧「10Y 利率缓冲」当投票项时，档位恒被 ERP 分位支配（独立投票权 = 0）。
+# 扫描 ERP 从 -80bp 到 255bp，缓冲级别永远不比 ERP 分位更差 —— 这就是它被换成 real10 的理由。
+_worse = []
+for _bp in range(-80, 260, 5):
+    _p = ns["erp_percentile"](_bp / 100.0)
+    _lv_pct = ns["grade_low_bad"](_p, "erp_pct")
+    _lv_buf = ns["grade_low_bad"](_bp, "erp_buffer")
+    if LEVEL_RANK[_lv_buf] < LEVEL_RANK[_lv_pct]:
+        _worse.append((_bp, _lv_buf, _lv_pct))
+check("旧缓冲从未比 ERP 分位更差 -> 独立投票权为 0", _worse, [])
 
 val = ns["summarize_layer"]([
     {"name": "ERP 分位", "level": ns["grade_low_bad"](pct, "erp_pct")},
-    {"name": "10Y 缓冲", "level": ns["grade_low_bad"](round(erp * 100), "erp_buffer")},
+    {"name": "10Y 实际利率", "level": ns["grade_real10"](96.0, 10.0)},
 ])
-check("估值层整层判定", val["level"], "red")
+check("估值层整层判定（实际利率 p96 独立也是红）", val["level"], "red")
 
 stress = ns["summarize_layer"]([
     {"name": "HY", "level": ns["worst_of"](ns["grade_high_bad"](348, "hy_oas"),
@@ -191,6 +203,53 @@ check("spread=+39", aaii_level(39), "red")
 print("\n[10] 广度 200 日线转弱时不再被 50 日线掩盖")
 brd = ns["worst_of"](ns["grade_low_bad"](58, "s5fi"), ns["grade_low_bad"](30, "s5th"))
 check("S5FI 58 / S5TH 30", brd, "red")
+
+print("\n[11] 10Y 实际利率：归档分位 + Δ20d 双条件（不写死绝对水平）")
+g = ns["grade_real10"]
+check("分位 85 / Δ10bp -> green", g(85.0, 10.0), "green")
+check("分位 91 / Δ10bp -> yellow", g(91.0, 10.0), "yellow")
+check("分位 96 / Δ10bp -> red", g(96.0, 10.0), "red")
+check("分位 50 / Δ26bp -> yellow（水平温和但冲得快）", g(50.0, 26.0), "yellow")
+check("分位 50 / Δ45bp -> red（急升单独触发）", g(50.0, 45.0), "red")
+check("双缺失 -> unknown", g(None, None), "unknown")
+check("只有分位 -> 用分位", g(96.0, None), "red")
+check("只有 Δ -> 用 Δ", g(None, 45.0), "red")
+check("当前真实值 分位 98.5 / Δ29bp", g(98.5, 29.0), "red")
+
+print("\n[12] RSP/SPY 阈值重标 + 共证封顶规则")
+check("RSP -0.5% -> green（原版是 yellow）", ns["grade_low_bad"](-0.5, "rsp_spy"), "green")
+check("RSP -1.2% -> yellow（原版是 red）", ns["grade_low_bad"](-1.2, "rsp_spy"), "yellow")
+check("RSP -2.5% -> red", ns["grade_low_bad"](-2.5, "rsp_spy"), "red")
+
+
+def _trend(breadth, rsp, cta):
+    lay = ns["summarize_layer"]([
+        {"name": "市场广度", "level": breadth},
+        {"name": "RSP/SPY 相对强度", "level": rsp},
+        {"name": "CTA 触发距离", "level": cta},
+    ])
+    return ns["apply_trend_cap"](lay, breadth, cta)
+
+
+_l = _trend("green", "red", "green")
+check("仅 RSP 红 -> 封顶黄", _l["level"], "yellow")
+check("封顶时打标记", (_l.get("capped"), bool(_l.get("cap_note"))), (True, True))
+check("RSP 红 + CTA 黄 -> 共证成立，保持红", _trend("green", "red", "yellow")["level"], "red")
+check("RSP 红 + 广度黄 -> 保持红", _trend("yellow", "red", "green")["level"], "red")
+check("广度红 + RSP 黄 -> 红（最差项不是 RSP，规则不介入）", _trend("red", "yellow", "green")["level"], "red")
+check("全绿不受影响", _trend("green", "green", "green")["level"], "green")
+
+print("\n[13] 利率驱动分解：同样是 +bp，性质完全不同")
+rd = ns["classify_rate_driver"]
+check("当前真实值 名义+17 实际+29 通胀-10 -> real_driven", rd(17.0, 29.0, -10.0)["code"], "real_driven")
+check("实际利率驱动 -> 红灯", rd(17.0, 29.0, -10.0)["level"], "red")
+check("通胀预期驱动 (30,-5,35)", rd(30.0, -5.0, 35.0)["code"], "inflation_driven")
+check("通胀驱动 -> 黄灯", rd(30.0, -5.0, 35.0)["level"], "yellow")
+check("双升混合 (30,14,16)", rd(30.0, 14.0, 16.0)["code"], "mixed")
+check("走平 (3,2,1)", rd(3.0, 2.0, 1.0)["code"], "flat")
+check("回落由实际利率主导 (-30,-25,-5)", rd(-30.0, -25.0, -5.0)["code"], "easing_real")
+check("回落由通胀预期主导 (-30,-5,-25)", rd(-30.0, -5.0, -25.0)["code"], "easing_be")
+check("序列缺失 -> unknown", rd(None, 1.0, 1.0)["code"], "unknown")
 
 print("\n" + "=" * 52)
 if fails:

@@ -485,6 +485,21 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .mini-num { font-size: 1.18rem; font-weight: 700; color: #f8fafc; }
 .mini-note { font-size: 0.70rem; color: #94a3b8; margin-top: 2px; }
 
+/* 利率驱动分解条：名义 10Y = 实际利率(DFII10) + 盈亏平衡通胀(T10YIE) */
+.rate-decomp {
+    margin: 0 0 12px; padding: 9px 11px;
+    background: rgba(6, 9, 19, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-left: 3px solid var(--rd-color, #64748b);
+    border-radius: 9px;
+}
+.rd-head { font-size: 0.70rem; color: #94a3b8; font-weight: 600; margin-bottom: 5px; }
+.rd-lbl { font-size: 0.68rem; color: #94a3b8; }
+.rd-eq { font-size: 0.92rem; font-weight: 700; }
+.rd-op { color: #64748b; margin: 0 5px; font-weight: 700; }
+.rd-d20 { font-size: 0.68rem; color: #94a3b8; margin-left: 8px; }
+.rd-verdict { font-size: 0.74rem; color: #e2e8f0; line-height: 1.45; margin-top: 6px; }
+
 .trading-box {
     background: rgba(15, 23, 42, 0.78);
     border: 1px solid rgba(148, 163, 184, 0.14);
@@ -645,6 +660,20 @@ div[data-testid="stVerticalBlock"] > div:has(.layer-grid) {
 .layer-item .li-note {
     color: #94a3b8; font-size: 0.70rem; font-weight: 400;
     padding-left: 15px; line-height: 1.35;
+}
+/* 指标专属标记（如 AAII 极冷买点）：只在特定区间出现，不改变灯色语义 */
+.li-flag {
+    font-size: 0.62rem; font-weight: 700; letter-spacing: 0.02em;
+    padding: 1px 5px; border-radius: 4px; white-space: nowrap;
+    background: rgba(16, 185, 129, 0.16); color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.42);
+}
+/* 层色被规则封顶时的提示（如 RSP/SPY 未共证） */
+.layer-cap {
+    font-size: 0.68rem; font-weight: 600; color: #fbbf24;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.34);
+    border-radius: 5px; padding: 2px 7px; margin-top: 5px; line-height: 1.3;
 }
 /* ---- 指标悬停释义（纯 CSS，零 JS，0 延迟）----
    结构：<span class="tip"><span class="tip-i">?</span><span class="tip-b">富文本</span></span>
@@ -2533,11 +2562,24 @@ TH = {
     "curve_2s10s": {"warn": 0.25,  "crit": 0.00,  "unit": "%"},
     # 估值与赔率层
     "erp_pct":     {"warn": 35.0,  "crit": 20.0,  "unit": "分位"},
+    # erp_buffer 只做展示（KPI 副行 + 缓冲表），**不参与层投票**：
+    #   ERP 分位 20 → ERP≈0.94%，而 buffer crit=40bp 更靠里、warn=100bp 落在 ERP 22 分位
+    #   （已是红档）→ 它的档位恒被 erp_pct 支配，独立投票权 = 0。腾出的票给 real10。
     "erp_buffer":  {"warn": 100.0, "crit": 40.0,  "unit": "bp"},
+    # 10Y 实际利率（DFII10）：本归档 888 个观测，中位 1.97 / p90 2.42 / p95 2.64 / max 2.95（%）。
+    #   用「归档分位」而非写死绝对水平 —— 实际利率若进入 2.8–3.0 的新常态，固定阈值会长期钉在红灯
+    #   （与曾经的 CCC 600/800 同类错误）。Δ20d 阈值取归档实测：≥25bp 占 13.8% 交易日、≥40bp 占 3.1%。
+    "real10":      {"warn": 90.0,  "crit": 95.0,  "unit": "分位"},
+    "real10_d20":  {"warn": 25.0,  "crit": 40.0,  "unit": "bp"},
     # 趋势与资金层
     "s5fi":        {"warn": 55.0,  "crit": 40.0,  "unit": "%"},
     "s5th":        {"warn": 55.0,  "crit": 40.0,  "unit": "%"},
-    "rsp_spy":     {"warn": 0.0,   "crit": -1.0,  "unit": "%"},
+    # RSP/SPY 相对 20 日均线偏离（Nasdaq 官方日线实测 2019-01~2026-12，1976 个交易日）：
+    #   p5=-2.02% / p10=-1.44% / 中位 -0.14%。原 crit=-1.0% 会让 17.6% 的交易日直接打红
+    #   （2023 年 23.2%、2024 年 29.0%、2026 年 23.8%），且这些红标日里 72.7% 指数仍在自身
+    #   20 日均线上方（中位 +1.27%）—— 那是「权重抱团」，不是「大盘转弱」。
+    #   故重标为 -1.0 / -2.0（≈p17.6 / p5.1），并在层判定处加「需广度或 CTA 共证」规则。
+    "rsp_spy":     {"warn": -1.0,  "crit": -2.0,  "unit": "%"},
     "aaii":        {"warn": 20.0,  "crit": 30.0,  "unit": "pp", "low": -25.0},
     # 事件条（不参与层次判定）
     "shutdown":    {"warn": 25.0,  "crit": 50.0,  "unit": "%"},
@@ -2591,13 +2633,16 @@ _TIP: dict[str, dict[str, str]] = {
             "<b>股权风险溢价</b><br>"
             "盈利收益率(E/P) − 10Y 美债 = 买股票相对买国债多拿的补偿。<br>"
             f"<span class='tb-k'>分位越低越贵：&lt;{TH['erp_pct']['crit']:.0f} 分位视为赔率极差、"
-            "禁止加杠杆；&gt;50 分位才谈得上便宜</span>"
+            "禁止加杠杆；&gt;50 分位才谈得上便宜。<br>"
+            "副行的「归零余量」= ERP 本身还有多少 bp，10Y 再上行这么多就归零"
+            "（原「10Y 利率缓冲」只作展示，不再单独投票）</span>"
         ),
-        "10Y 利率缓冲": (
-            "<b>安全垫厚度</b>（bp）<br>"
-            "10Y 还要再上行多少，E/P 才会低于无风险利率（ERP 归零）。<br>"
-            f"<span class='tb-k'>低于 {TH['erp_buffer']['crit']:.0f}bp："
-            "长端利率一冲，股票相对债券就变负溢价</span>"
+        "10Y 实际利率": (
+            "<b>10Y TIPS 实际利率</b>（DFII10，水平分位 + Δ20d）<br>"
+            "名义 10Y = 实际利率 + 通胀预期。股市怕的是<b>实际利率</b>这一半：<br>"
+            f"<span class='tb-k'>归档分位 ≥{TH['real10']['warn']:.0f}% 转黄、"
+            f"≥{TH['real10']['crit']:.0f}% 转红；或 20 日急升 ≥{TH['real10_d20']['warn']:.0f}bp / "
+            f"{TH['real10_d20']['crit']:.0f}bp（不等极端水平也会先亮）</span>"
         ),
     },
     "trend": {
@@ -2610,7 +2655,9 @@ _TIP: dict[str, dict[str, str]] = {
         "RSP/SPY 相对强度": (
             "<b>等权标普 ÷ 市值加权标普</b>（相对 20 日均线）<br>"
             "衡量资金流向了谁。<br>"
-            "<span class='tb-k'>走强＝扩散到中小盘（健康）；走弱＝少数权重独撑指数（脆弱）</span>"
+            f"<span class='tb-k'>走强＝扩散到中小盘（健康）；走弱＝少数权重独撑指数（脆弱）。<br>"
+            f"低于 {TH['rsp_spy']['warn']:.1f}% 转黄、{TH['rsp_spy']['crit']:.1f}% 转红；"
+            "但它<b>不能单独把趋势层打红</b>——须广度或 CTA 同步走坏才算共证</span>"
         ),
         "CTA 触发距离": (
             "<b>SPX 距趋势基金机械买卖阈值的距离</b><br>"
@@ -2687,6 +2734,85 @@ def worst_of(*levels):
     return min(valid, key=lambda lv: LEVEL_RANK[lv])
 
 
+def grade_real10(pct_rank, d20_bp):
+    """10Y 实际利率：水平分位与 20 日变化各投一票，取更差档。
+
+    为什么用分位而不是绝对水平：实际利率是长期趋势变量，写死 2.2%/2.5% 这种数字，
+    一旦 regime 上移就会长期钉在红灯（与 CCC 600/800 同类错误）。分位保证「只在窗口内
+    相对极端时报警」，Δ20d 负责抓「还没到极端但冲得太快」。
+    """
+    if pct_rank is None and d20_bp is None:
+        return "unknown"
+    return worst_of(grade_high_bad(pct_rank, "real10"), grade_high_bad(d20_bp, "real10_d20"))
+
+
+def classify_rate_driver(nominal_d20, real_d20, be_d20):
+    """把名义 10Y 的变化拆成「实际利率 / 盈亏平衡通胀」，判读这波利率往哪边走。
+
+    三者同单位（bp）时近似可加：Δ名义 ≈ Δ实际 + Δ通胀预期。
+    返回 {code, level, text}；level 只用于配色，不参与三层投票。
+    """
+    if nominal_d20 is None or real_d20 is None or be_d20 is None:
+        return {
+            "code": "unknown",
+            "level": "unknown",
+            "text": "实际利率（DFII10）或通胀预期（T10YIE）序列缺失，暂不判读驱动来源。",
+        }
+    if abs(nominal_d20) < 5.0:
+        return {
+            "code": "flat",
+            "level": "green",
+            "text": f"20 日内名义 10Y 基本走平（{nominal_d20:+.0f}bp），利率不是当前的边际定价变量。",
+        }
+    if nominal_d20 < 0:
+        if real_d20 <= be_d20:
+            return {
+                "code": "easing_real",
+                "level": "green",
+                "text": (
+                    f"名义 10Y 回落 {abs(nominal_d20):.0f}bp，主要由实际利率（{real_d20:+.0f}bp）贡献 "
+                    f"→ 折现率顺风，高久期成长股压力缓解。"
+                ),
+            }
+        return {
+            "code": "easing_be",
+            "level": "green",
+            "text": (
+                f"名义 10Y 回落 {abs(nominal_d20):.0f}bp，主要由通胀预期（{be_d20:+.0f}bp）贡献 "
+                f"→ 折现率顺风，但通胀预期下行常伴随需求走弱，别当纯利好。"
+            ),
+        }
+    if real_d20 >= be_d20 + 5.0:
+        return {
+            "code": "real_driven",
+            "level": "red",
+            "text": (
+                f"名义 10Y 上行 {nominal_d20:+.0f}bp 由<b>实际利率</b>主导"
+                f"（实际 {real_d20:+.0f}bp vs 通胀预期 {be_d20:+.0f}bp）"
+                f"→ DCF 折现率抬升，直接压高久期成长股（AI / 半导体 / 商业航天）；"
+                f"名义资产无法靠涨价对冲，这是给成长股仓位做利率防守的触发器。"
+            ),
+        }
+    if be_d20 >= real_d20 + 5.0:
+        return {
+            "code": "inflation_driven",
+            "level": "yellow",
+            "text": (
+                f"名义 10Y 上行 {nominal_d20:+.0f}bp 由<b>通胀预期</b>主导"
+                f"（通胀 {be_d20:+.0f}bp vs 实际 {real_d20:+.0f}bp）"
+                f"→ 名义现金流可随物价上修，对股市的杀伤力小于实际利率上行，但要防美联储转鹰。"
+            ),
+        }
+    return {
+        "code": "mixed",
+        "level": "yellow",
+        "text": (
+            f"实际利率（{real_d20:+.0f}bp）与通胀预期（{be_d20:+.0f}bp）同步上行 "
+            f"→ 折现率与成本端双压，是杀伤力最大的组合。"
+        ),
+    }
+
+
 def pill_cls(level: str) -> str:
     """unknown 需要单独的灰色 pill，不能落到 pill-unknown（无此样式）。"""
     return "pill-grey" if level == "unknown" else f"pill-{level}"
@@ -2709,6 +2835,21 @@ def summarize_layer(items):
         return {"level": "unknown", "cnt": cnt, "valid": 0, "worst": None}
     worst = min(valid, key=lambda it: LEVEL_RANK[it["level"]])
     return {"level": worst["level"], "cnt": cnt, "valid": len(valid), "worst": worst["name"]}
+
+
+def apply_trend_cap(lay, breadth_level, cta_level):
+    """RSP/SPY 单指标不得独立把趋势层打红：广度与 CTA 都是绿时，层色封顶黄灯。
+
+    依据：2019-01~2026-12 实测 1976 个交易日，RSP/SPY 偏离 20 日均线 < -1% 占 17.6%，
+    这些红标日里 72.7% 指数仍在自身 20 日均线上方（中位 +1.27%）——那是「权重抱团」，
+    不是「大盘转弱」。广度或 CTA 任一非绿即视为共证，照常打红。
+    """
+    if lay.get("level") == "red" and lay.get("worst") == "RSP/SPY 相对强度":
+        if breadth_level == "green" and cta_level == "green":
+            lay["level"] = "yellow"
+            lay["capped"] = True
+            lay["cap_note"] = "仅等权背离（广度 / CTA 未共证）→ 封顶黄灯"
+    return lay
 
 
 LAYER_META = {
@@ -3068,6 +3209,27 @@ if _ccc is not None:
 
 curve_d20_bp = _fred_delta_n("T10Y2Y", 20, 100.0)
 
+# ---- 10Y 分解：实际利率（DFII10）与盈亏平衡通胀（T10YIE）----
+# 名义 10Y ≈ 实际利率 + 通胀预期。两者对股市的含义相反：
+#   实际利率↑ = 折现率↑，杀高久期成长股，且企业无法靠涨价对冲；
+#   通胀预期↑ = 名义现金流可上修，杀伤力小得多（真正的风险是美联储因此转鹰）。
+real10_d5 = _fred_delta_n("DFII10", 5, 100.0)
+real10_d20 = _fred_delta_n("DFII10", 20, 100.0)
+real10_pct_rank = None
+_real10_s = _fred_series("DFII10")
+if _real10_s is not None:
+    real10_pct_rank = round(float((_real10_s <= _real10_s.iloc[-1]).mean() * 100.0), 1)
+
+be_d5 = _fred_delta_n("T10YIE", 5, 100.0)
+be_d20 = _fred_delta_n("T10YIE", 20, 100.0)
+be_pct_rank = None
+_be_s = _fred_series("T10YIE")
+if _be_s is not None:
+    be_pct_rank = round(float((_be_s <= _be_s.iloc[-1]).mean() * 100.0), 1)
+
+nominal_d20 = _fred_delta_n("DGS10", 20, 100.0)
+rate_driver = classify_rate_driver(nominal_d20, real10_d20, be_d20)
+
 _arch_days = int((fred_df.index.max() - fred_df.index.min()).days) if not fred_df.empty else 0
 _arch_label = f"归档 {_arch_days // 365}.{int(_arch_days % 365 / 36.5)} 年" if _arch_days else "归档"
 
@@ -3338,7 +3500,7 @@ level_ccc = pct_nudge(grade_high_bad(ccc_bps, "ccc_oas"), ccc_pct_rank)
 level_vix = grade_high_bad(vix_ratio, "vix_ratio")
 
 level_erp_pct = "unknown" if eps_expired_hard else grade_low_bad(erp_pct, "erp_pct")
-level_erp_buf = "unknown" if eps_expired_hard else grade_low_bad(erp_buffer_bp, "erp_buffer")
+level_real10 = grade_real10(real10_pct_rank, real10_d20)
 
 level_s5 = worst_of(grade_low_bad(s5fi, "s5fi"), grade_low_bad(s5th, "s5th"))
 level_rsp = grade_low_bad(rsp_spy_dev_pct, "rsp_spy")
@@ -3413,6 +3575,12 @@ if _hy_delta:
     _hy_note_parts.append(_hy_delta)
 if hy_pct_rank is not None:
     _hy_note_parts.append(f"分位 {hy_pct_rank:.0f}%")
+    # 绝对水平没触线、只因归档分位偏高被 pct_nudge 抬成黄：必须标明来源，
+    # 否则会被读成「压力确认」，而它其实只是「相对近 3.6 年偏宽」的温和提醒。
+    if level_hy == "yellow" and worst_of(
+        grade_high_bad(hy_bps, "hy_oas"), grade_high_bad(hy_d20, "hy_d20")
+    ) == "green":
+        _hy_note_parts.append("分位降级(非绝对压力)")
 if hy_z is not None:
     _hy_note_parts.append(f"z {hy_z:+.2f}")
 if hy_dt:
@@ -3474,13 +3642,25 @@ _erp_delta = _join_deltas(
     _fmt_dir(erp_d5_bp, "bp", 0, high_is_bad=False, flat_eps=0.5),
     _fmt_dir(erp_d20_bp, "bp", 0, high_is_bad=False, flat_eps=0.5),
 )
-_erp_note = f"ERP {_fmt(erp, '%', 2, sign=True)}" + (f" · {_erp_delta}" if _erp_delta else "") + f" · {_eps_tag}"
-
-_tnx_delta = _join_deltas(
-    _fmt_dir(dgs10_d5_bp, "bp", 0, high_is_bad=True, flat_eps=0.5),
-    _fmt_dir(dgs10_d20_bp, "bp", 0, high_is_bad=True, flat_eps=0.5),
+_erp_note = (
+    f"ERP {_fmt(erp, '%', 2, sign=True)}"
+    + (f" · {_erp_delta}" if _erp_delta else "")
+    + (f" · 归零余量 {erp_buffer_bp:+.0f}bp" if erp_buffer_bp is not None else "")
+    + f" · {_eps_tag}"
 )
-_tnx_buf_note = (f"10Y {_tnx_delta} · " if _tnx_delta else "ERP 归零余量 · ") + f"10Y {_src_label(tnx_src, tnx_asof)}"
+
+_real10_delta = _join_deltas(
+    _fmt_dir(real10_d5, "bp", 0, high_is_bad=True, flat_eps=0.5),
+    _fmt_dir(real10_d20, "bp", 0, high_is_bad=True, flat_eps=0.5),
+)
+_real10_note_parts = []
+if real10_pct_rank is not None:
+    _real10_note_parts.append(f"归档分位 {real10_pct_rank:.0f}%")
+if _real10_delta:
+    _real10_note_parts.append(_real10_delta)
+if tnx_yield is not None and breakeven is not None:
+    _real10_note_parts.append(f"名义 {tnx_yield:.2f}% 中通胀预期 {breakeven:.2f}%")
+_real10_note = " · ".join(_real10_note_parts) if _real10_note_parts else "等待 FRED DFII10"
 
 items_valuation = [
     {
@@ -3491,11 +3671,11 @@ items_valuation = [
         "note": _erp_note,
     },
     {
-        "key": "erp_buf",
-        "name": "10Y 利率缓冲",
-        "level": level_erp_buf,
-        "value": _fmt(erp_buffer_bp, " bp", 0),
-        "note": _tnx_buf_note,
+        "key": "real10",
+        "name": "10Y 实际利率",
+        "level": level_real10,
+        "value": f"{real_rate:.2f}%" if real_rate is not None else "N/A",
+        "note": _real10_note,
     },
 ]
 
@@ -3533,9 +3713,9 @@ _aaii_delta_txt = (
     if _aaii_diff_prev is not None else ""
 )
 _aaii_note_txt = _aaii_delta_txt + f"AAII {_fmt_mmdd(cfg.get('aaii_updated'))}" + (
-    " · 过期>14d" if aaii_expired_hard
-    else (" · 极冷买点" if (aaii_spread is not None and aaii_spread <= TH["aaii"]["low"]) else "")
+    " · 过期>14d" if aaii_expired_hard else ""
 )
+_aaii_extreme_cold = aaii_spread is not None and aaii_spread <= TH["aaii"]["low"]
 
 items_trend = [
     {
@@ -3565,6 +3745,7 @@ items_trend = [
         "level": level_aaii,
         "value": f"{aaii_spread:+.1f} pp" if aaii_spread is not None else "N/A",
         "note": _aaii_note_txt,
+        "flag": "极冷买点" if (_aaii_extreme_cold and not aaii_expired_hard) else "",
     },
 ]
 
@@ -3573,6 +3754,9 @@ layers = {
     "valuation": {"items": items_valuation, **summarize_layer(items_valuation)},
     "trend": {"items": items_trend, **summarize_layer(items_trend)},
 }
+
+# RSP/SPY 单指标不得独立把趋势层打红：需广度或 CTA 共证（规则见 apply_trend_cap）。
+layers["trend"] = apply_trend_cap(layers["trend"], level_s5, level_cta)
 
 # 供下方各模块沿用（P/E 与 ERP 同源判定，避免两卡结论互相打架）
 sig_erp = level_erp_pct
@@ -3590,7 +3774,7 @@ unknown_names = [it["name"] for it in (items_stress + items_valuation + items_tr
 # ---- 7.3a 跨日状态跃迁检测（读取 state_history.json，按「变化」而非「常亮状态」告警）----
 ITEM_CN_MAP = {
     "hy": "HY OAS", "ccc": "CCC 利差", "vix": "VIX 结构",
-    "erp_pct": "ERP 分位", "erp_buf": "10Y 缓冲",
+    "erp_pct": "ERP 分位", "real10": "10Y 实际利率",
     "breadth": "市场广度", "rsp_spy": "RSP/SPY", "cta": "CTA 距离", "aaii": "AAII 情绪",
 }
 
@@ -4099,10 +4283,12 @@ def _layer_card(key: str) -> str:
             if _tip_txt
             else ""
         )
+        _flag_html = f'<span class="li-flag">{it["flag"]}</span>' if it.get("flag") else ""
         rows.append(
             f'<div class="layer-item">'
             f'<div class="li-top">'
-            f'<span class="li-name"><span class="led led-{it["level"]}"></span>{it["name"]}{_tip_html}</span>'
+            f'<span class="li-name"><span class="led led-{it["level"]}"></span>{it["name"]}{_tip_html}'
+            f'{_flag_html}</span>'
             f'<span class="li-val mono">{it["value"]}</span>'
             f'</div>'
             f'<div class="li-note">{it["note"]}</div>'
@@ -4110,11 +4296,13 @@ def _layer_card(key: str) -> str:
         )
     _jm = transition_info.get("layer_jump_map", {}).get(key)
     _jump_html = f'<span class="jump-badge {_jm["dir"]}">{_jm["txt"]}</span>' if _jm else ""
+    _cap_html = f'<div class="layer-cap">⚠ {lay["cap_note"]}</div>' if lay.get("cap_note") else ""
     return (
         f'<div class="layer-card" style="--layer-accent:{meta["accent"]};">'
         f'<div class="layer-name">{meta["cn"]}</div>'
         f'<div class="layer-verdict" style="color:{LEVEL_HEX[lv]};">{meta["labels"][lv]}{_jump_html}</div>'
         f'<div class="layer-count">{cnt_txt} · {meta["q"]}</div>'
+        f'{_cap_html}'
         f'<div class="layer-mini"><div class="lm-bar">{_mini_bar(cnt)}</div></div>'
         f'<div class="layer-items">{"".join(rows)}</div>'
         f'</div>'
@@ -4476,9 +4664,39 @@ with row1_l:
             f'<div class="mini-box"><div class="mini-lbl">标普盈利收益率 (E/P)</div>'
             f'<div class="mini-num mono">{f"{earnings_yield:.2f}%" if earnings_yield is not None else "N/A"}</div>'
             f'<div class="mini-note">EPS ${cfg["forward_eps"]:.2f} / SPX</div></div>'
-            f'<div class="mini-box"><div class="mini-lbl">10Y 通胀预期 (T10YIE)</div>'
+            f'<div class="mini-box"><div class="mini-lbl">10Y 盈亏平衡通胀 (T10YIE)</div>'
             f'<div class="mini-num mono">{f"{breakeven:.2f}%" if breakeven is not None else "N/A"}</div>'
-            f'<div class="mini-note">实际利率 {f"{real_rate:.2f}%" if real_rate is not None else "N/A"}</div></div>'
+            f'<div class="mini-note">Δ20d {f"{be_d20:+.0f}bp" if be_d20 is not None else "N/A"}'
+            f' · 分位 {f"{be_pct_rank:.0f}%" if be_pct_rank is not None else "N/A"}</div></div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        # 利率驱动分解：同样是 +bp 的上行，"实际利率领头"和"通胀预期领头"对股市是两回事
+        _rd_nom = f"{tnx_yield:.2f}%" if tnx_yield is not None else "N/A"
+        _rd_real = f"{real_rate:.2f}%" if real_rate is not None else "N/A"
+        _rd_be = f"{breakeven:.2f}%" if breakeven is not None else "N/A"
+        _rd_d20_txt = (
+            f"Δ20d：名义 {nominal_d20:+.0f} = 实际 {real10_d20:+.0f} + 通胀 {be_d20:+.0f} bp"
+            if (nominal_d20 is not None and real10_d20 is not None and be_d20 is not None)
+            else ""
+        )
+        _rd_pct_txt = (
+            f"实际利率处归档 {real10_pct_rank:.0f} 分位 · 通胀预期 {be_pct_rank:.0f} 分位"
+            if (real10_pct_rank is not None and be_pct_rank is not None)
+            else ""
+        )
+        st.markdown(
+            f'<div class="rate-decomp" style="--rd-color:{LEVEL_HEX.get(rate_driver["level"], "#64748b")};">'
+            f'<div class="rd-head">利率驱动分解 · 名义 10Y = 实际利率 (DFII10) + 盈亏平衡通胀 (T10YIE)'
+            f'{" · " + _rd_pct_txt if _rd_pct_txt else ""}</div>'
+            f'<div><span class="rd-lbl">10Y 名义</span> <span class="rd-eq mono" style="color:#e2e8f0;">{_rd_nom}</span>'
+            f'<span class="rd-op">=</span>'
+            f'<span class="rd-lbl">实际利率</span> <span class="rd-eq mono" style="color:#f87171;">{_rd_real}</span>'
+            f'<span class="rd-op">+</span>'
+            f'<span class="rd-lbl">通胀预期</span> <span class="rd-eq mono" style="color:#60a5fa;">{_rd_be}</span>'
+            f'<span class="rd-d20 mono">{_rd_d20_txt}</span></div>'
+            f'<div class="rd-verdict">{rate_driver["text"]}</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
