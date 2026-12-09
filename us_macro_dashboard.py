@@ -2657,7 +2657,7 @@ _TIP: dict[str, dict[str, str]] = {
             "衡量资金流向了谁。<br>"
             f"<span class='tb-k'>走强＝扩散到中小盘（健康）；走弱＝少数权重独撑指数（脆弱）。<br>"
             f"低于 {TH['rsp_spy']['warn']:.1f}% 转黄、{TH['rsp_spy']['crit']:.1f}% 转红；"
-            "但它<b>不能单独把趋势层打红</b>——须广度或 CTA 同步走坏才算共证</span>"
+            "但它<b>不能单独把趋势层打红</b>——广度转黄/红或 CTA 破减仓位才算共证</span>"
         ),
         "CTA 触发距离": (
             "<b>SPX 距趋势基金机械买卖阈值的距离</b><br>"
@@ -2838,17 +2838,21 @@ def summarize_layer(items):
 
 
 def apply_trend_cap(lay, breadth_level, cta_level):
-    """RSP/SPY 单指标不得独立把趋势层打红：广度与 CTA 都是绿时，层色封顶黄灯。
+    """RSP/SPY 单指标不得独立把趋势层打红：广度健康且 CTA 未破位时，层色封顶黄灯。
 
     依据：2019-01~2026-12 实测 1976 个交易日，RSP/SPY 偏离 20 日均线 < -1% 占 17.6%，
     这些红标日里 72.7% 指数仍在自身 20 日均线上方（中位 +1.27%）——那是「权重抱团」，
-    不是「大盘转弱」。广度或 CTA 任一非绿即视为共证，照常打红。
+    不是「大盘转弱」。
+
+    封顶条件只要求「广度 = 绿 且 CTA ≠ 红」，**不要求 CTA 必须绿**：SPX 长期待在
+    「反转位—减仓位」的窄走廊里（当前 7,141–7,517，约 5% 带宽），CTA 常年黄灯，
+    若要求它绿，这条封顶规则几乎永不生效。共证成立（广度转黄/红，或 CTA 破减仓位）才升红。
     """
     if lay.get("level") == "red" and lay.get("worst") == "RSP/SPY 相对强度":
-        if breadth_level == "green" and cta_level == "green":
+        if breadth_level == "green" and cta_level != "red":
             lay["level"] = "yellow"
             lay["capped"] = True
-            lay["cap_note"] = "仅等权背离（广度 / CTA 未共证）→ 封顶黄灯"
+            lay["cap_note"] = "仅等权背离（广度健康 / CTA 未破位）→ 封顶黄灯"
     return lay
 
 

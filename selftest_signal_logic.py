@@ -232,9 +232,10 @@ def _trend(breadth, rsp, cta):
 
 
 _l = _trend("green", "red", "green")
-check("仅 RSP 红 -> 封顶黄", _l["level"], "yellow")
+check("仅 RSP 红、CTA 绿 -> 封顶黄", _l["level"], "yellow")
 check("封顶时打标记", (_l.get("capped"), bool(_l.get("cap_note"))), (True, True))
-check("RSP 红 + CTA 黄 -> 共证成立，保持红", _trend("green", "red", "yellow")["level"], "red")
+check("仅 RSP 红、CTA 黄（窄走廊）-> 仍封顶黄", _trend("green", "red", "yellow")["level"], "yellow")
+check("RSP 红 + CTA 破位(红) -> 共证成立，保持红", _trend("green", "red", "red")["level"], "red")
 check("RSP 红 + 广度黄 -> 保持红", _trend("yellow", "red", "green")["level"], "red")
 check("广度红 + RSP 黄 -> 红（最差项不是 RSP，规则不介入）", _trend("red", "yellow", "green")["level"], "red")
 check("全绿不受影响", _trend("green", "green", "green")["level"], "green")
@@ -250,6 +251,57 @@ check("走平 (3,2,1)", rd(3.0, 2.0, 1.0)["code"], "flat")
 check("回落由实际利率主导 (-30,-25,-5)", rd(-30.0, -25.0, -5.0)["code"], "easing_real")
 check("回落由通胀预期主导 (-30,-5,-25)", rd(-30.0, -5.0, -25.0)["code"], "easing_be")
 check("序列缺失 -> unknown", rd(None, 1.0, 1.0)["code"], "unknown")
+
+print("\n[14] 快照脚本 auto_update_breadth.py 与主程序同源（防阈值/规则漂移）")
+_auto_src = ast.parse(io.open("auto_update_breadth.py", encoding="utf-8").read())
+_auto_th = None
+for _node in _auto_src.body:
+    if isinstance(_node, ast.Assign) and getattr(_node.targets[0], "id", "") == "_TH":
+        _auto_th = ast.literal_eval(_node.value)
+check("auto 脚本存在 _TH", _auto_th is not None, True)
+
+_ans = {"_TH": _auto_th, "_LEVEL_RANK": LEVEL_RANK}
+for _node in _auto_src.body:
+    if isinstance(_node, ast.FunctionDef) and _node.name in ("_grade_hi", "_worst", "_grade_real10", "_trend_cap"):
+        exec(compile(ast.Module(body=[_node], type_ignores=[]), "<auto>", "exec"), _ans)
+
+check("auto 脚本不再投票给旧的 erp_buffer 语义（real10 已就位）",
+      (_ans["_TH"]["real10"]["warn"], _ans["_TH"]["real10"]["crit"]),
+      (TH["real10"]["warn"], TH["real10"]["crit"]))
+
+
+def _wc(key):
+    """只比 warn/crit 数值：主程序 TH 多一个展示用的 unit 键（aaii 还有 low），不参与判定。"""
+    return (_ans["_TH"][key]["warn"], _ans["_TH"][key]["crit"]), (TH[key]["warn"], TH[key]["crit"])
+
+
+for _k in ("real10_d20", "rsp_spy", "hy_oas", "hy_d20", "ccc_oas", "vix_ratio",
+           "erp_pct", "erp_buffer", "s5fi", "s5th", "aaii"):
+    _a, _m = _wc(_k)
+    check(f"{_k} warn/crit 与主程序一致", _a, _m)
+check("aaii 极冷线一致", _ans["_TH"].get("aaii", {}).get("low"), TH["aaii"].get("low"))
+
+for _pct, _d20 in ((None, None), (85.0, 10.0), (96.0, 10.0), (50.0, 26.0), (None, 45.0)):
+    check(f"auto _grade_real10({_pct},{_d20}) 与主程序一致",
+          _ans["_grade_real10"](_pct, _d20), ns["grade_real10"](_pct, _d20))
+
+for _b, _r, _c, _a in (
+    ("green", "red", "green", "green"),
+    ("green", "red", "yellow", "green"),
+    ("green", "red", "red", "green"),
+    ("yellow", "red", "green", "green"),
+    ("green", "yellow", "green", "green"),
+    ("red", "yellow", "green", "green"),
+):
+    _main_lay = ns["summarize_layer"]([
+        {"name": "市场广度", "level": _b},
+        {"name": "RSP/SPY 相对强度", "level": _r},
+        {"name": "CTA 触发距离", "level": _c},
+        {"name": "AAII 多空差", "level": _a},
+    ])
+    _main_lv = ns["apply_trend_cap"](_main_lay, _b, _c)["level"]
+    _auto_lv = _ans["_trend_cap"](_b, _r, _c, _a)
+    check(f"趋势层封顶口径一致 广度{_b}/RSP{_r}/CTA{_c}/AAII{_a}", (_auto_lv, _main_lv), (_main_lv, _main_lv))
 
 print("\n" + "=" * 52)
 if fails:

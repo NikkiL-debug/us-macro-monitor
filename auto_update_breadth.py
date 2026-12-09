@@ -380,11 +380,15 @@ _TH = {
     "ccc_oas":    {"warn": 1000.0, "crit": 1300.0},
     "vix_ratio":  {"warn": 1.00,   "crit": 1.10},
     "erp_pct":    {"warn": 35.0,   "crit": 20.0},
+    # erp_buffer 仅展示、不投票（档位恒被 erp_pct 支配），保留是为了与主程序 TH 逐项对齐
     "erp_buffer": {"warn": 100.0,  "crit": 40.0},
+    # 与 us_macro_dashboard.py 的 TH 保持一致：实际利率走归档分位 + Δ20d 双条件
+    "real10":     {"warn": 90.0,   "crit": 95.0},
+    "real10_d20": {"warn": 25.0,   "crit": 40.0},
     "s5fi":       {"warn": 55.0,   "crit": 40.0},
     "s5th":       {"warn": 55.0,   "crit": 40.0},
-    "rsp_spy":    {"warn": 0.0,    "crit": -1.0},
-    "aaii":       {"warn": 20.0,   "crit": 30.0},
+    "rsp_spy":    {"warn": -1.0,   "crit": -2.0},
+    "aaii":       {"warn": 20.0,   "crit": 30.0, "low": -25.0},
 }
 _ERP_ANCHORS = [
     (0.0, 5.0), (0.5, 12.0), (1.0, 22.0), (1.5, 35.0), (2.0, 50.0),
@@ -425,6 +429,25 @@ def _worst(*lvs):
 
 def _nudge(lv, pct):
     return "yellow" if (lv == "green" and pct is not None and pct >= 85.0) else lv
+
+
+def _grade_real10(pct_rank, d20_bp):
+    """与主程序 grade_real10 同口径：水平分位与 Δ20d 取更差档。"""
+    if pct_rank is None and d20_bp is None:
+        return "unknown"
+    return _worst(_grade_hi(pct_rank, "real10"), _grade_hi(d20_bp, "real10_d20"))
+
+
+def _trend_cap(lv_brd, lv_rsp, lv_cta, lv_aaii):
+    """与主程序 apply_trend_cap 同口径：RSP/SPY 不得单独把趋势层打红。
+
+    广度还健康（绿）且 CTA 尚未破位（非红）时，RSP/SPY 独红封顶黄灯；
+    广度转黄/红，或 CTA 已破减仓位，才允许升红。
+    """
+    lv = _worst(lv_brd, lv_rsp, lv_cta, lv_aaii)
+    if lv == "red" and lv_rsp == "red" and lv_brd == "green" and lv_cta != "red":
+        return "yellow"
+    return lv
 
 
 def update_state_history() -> dict | None:
@@ -494,6 +517,14 @@ def update_state_history() -> dict | None:
     erp_p = _erp_pct(erp)
     erp_buf = round(erp * 100.0, 0) if erp is not None else None
 
+    # 10Y 实际利率（DFII10）：估值层第 2 票，取代原先重复计票的 erp_buffer
+    real10_s = _fser("DFII10")
+    real10_pct = float((real10_s <= real10_s.iloc[-1]).mean() * 100.0) if real10_s is not None else None
+    real10_d20 = (
+        float((real10_s.iloc[-1] - real10_s.iloc[-21]) * 100.0)
+        if (real10_s is not None and len(real10_s) >= 21) else None
+    )
+
     # 广度样本护栏 (>=90%)
     m_bd = re.match(r"^(\d+)/(\d+)$", str(cfg.get("breadth_sample_size", "")).strip())
     bd_ok = bool(m_bd) and (int(m_bd.group(1)) / max(1, int(m_bd.group(2))) >= 0.90)
@@ -510,7 +541,7 @@ def update_state_history() -> dict | None:
     lv_ccc = _nudge(_grade_hi(ccc_bps, "ccc_oas"), ccc_pct)
     lv_vix = _grade_hi(vix_ratio, "vix_ratio")
     lv_erp_pct = _grade_lo(erp_p, "erp_pct")
-    lv_erp_buf = _grade_lo(erp_buf, "erp_buffer")
+    lv_real10 = _grade_real10(real10_pct, real10_d20)
     lv_brd = _worst(_grade_lo(s5fi, "s5fi"), _grade_lo(s5th, "s5th"))
     lv_rsp = _grade_lo(rsp_spy_dev, "rsp_spy")
 
@@ -536,14 +567,14 @@ def update_state_history() -> dict | None:
     entry = {
         "date": snap_date,
         "stress": _worst(lv_hy, lv_ccc, lv_vix),
-        "valuation": _worst(lv_erp_pct, lv_erp_buf),
-        "trend": _worst(lv_brd, lv_rsp, lv_cta, lv_aaii),
+        "valuation": _worst(lv_erp_pct, lv_real10),
+        "trend": _trend_cap(lv_brd, lv_rsp, lv_cta, lv_aaii),
         "items": {
             "hy": lv_hy,
             "ccc": lv_ccc,
             "vix": lv_vix,
             "erp_pct": lv_erp_pct,
-            "erp_buf": lv_erp_buf,
+            "real10": lv_real10,
             "breadth": lv_brd,
             "rsp_spy": lv_rsp,
             "cta": lv_cta,
