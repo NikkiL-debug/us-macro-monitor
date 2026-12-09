@@ -2558,7 +2558,10 @@ TH = {
     "hy_oas":      {"warn": 350.0, "crit": 450.0, "unit": "bps"},
     "hy_d20":      {"warn": 40.0,  "crit": 50.0,  "unit": "bps"},
     "ccc_oas":     {"warn": 1000.0, "crit": 1300.0, "unit": "bps"},
-    "vix_ratio":   {"warn": 1.00,  "crit": 1.10,  "unit": "x"},
+    # 死区：warn 由 1.00 抬到 1.03。归档 894 个交易日（2023-05~2026-12）里，
+    # 比值 >=1.00 占 6.4%，但穿越 1.00 共 38 次（约每 24 个交易日一次）——0.98↔1.01
+    # 这种摆动没有交易含义，却会把整层灯色翻来翻去。>=1.03 占 4.0%，仍保留真正倒挂的预警。
+    "vix_ratio":   {"warn": 1.03,  "crit": 1.10,  "unit": "x"},
     "curve_2s10s": {"warn": 0.25,  "crit": 0.00,  "unit": "%"},
     # 估值与赔率层
     "erp_pct":     {"warn": 35.0,  "crit": 20.0,  "unit": "分位"},
@@ -2626,7 +2629,8 @@ _TIP: dict[str, dict[str, str]] = {
         "VIX 期限结构": (
             "<b>近月 VIX ÷ 3 个月 VIX3M</b><br>"
             "正常 &lt;1.0（远期波动率更高）；倒挂 &gt;1.0 表示机构正急买短期保护。<br>"
-            "<span class='tb-k'>倒挂＝短线暴跌概率抬升，比单看 VIX 点数可靠</span>"
+            f"<span class='tb-k'>倒挂＝短线暴跌概率抬升；转黄阈值为 {TH['vix_ratio']['warn']:.2f}x、"
+            f"转红 {TH['vix_ratio']['crit']:.2f}x（留了死区，避免 0.98↔1.01 的摆动反复翻灯）</span>"
         ),
     },
     "valuation": {
@@ -3068,6 +3072,21 @@ def _fred_delta_n(col: str, n: int, scale: float = 1.0):
     return float((s.iloc[-1] - s.iloc[-(n + 1)]) * scale)
 
 
+def last_completed_session(ny_dt: datetime) -> date:
+    """美东最近一个「已收盘」的交易日。
+
+    规则：周末回退到上周五；工作日 16:00 前回退到前一个工作日。
+    这是看板所有「数据 as-of」的统一定义——盘中和盘前拿到的都是上一场收盘，
+    所以在美东 09:30~16:00 之间，它永远是昨天。
+    """
+    ref = ny_dt.date()
+    if ref.weekday() < 5 and ny_dt.hour < 16:
+        ref = ref - timedelta(days=1)
+    while ref.weekday() >= 5:
+        ref = ref - timedelta(days=1)
+    return ref
+
+
 def _trading_days_lag(asof_str: str | None, ny_dt: datetime) -> int:
     """
     计算数据 as-of 日期距离美东最近一个已完成交易日落后了几个工作日（Mon-Fri）。
@@ -3076,12 +3095,7 @@ def _trading_days_lag(asof_str: str | None, ny_dt: datetime) -> int:
     d = parse_iso_date(asof_str or "")
     if d is None:
         return 0
-    ref = ny_dt.date()
-    # 美东 16:00 收盘前，最新已完成收盘日为前一个工作日
-    if ref.weekday() < 5 and ny_dt.hour < 16:
-        ref = ref - timedelta(days=1)
-    while ref.weekday() >= 5:
-        ref = ref - timedelta(days=1)
+    ref = last_completed_session(ny_dt)
     if d >= ref:
         return 0
     lag = 0
@@ -3853,23 +3867,29 @@ def detect_state_transitions(history: list[dict], current_snap: dict, ref_date: 
     if not clean_hist:
         return {"status": "empty", "live": None, "last": None, "history_len": 0, "layer_jump_map": {}}
 
-    # 1. 今日实时状态 vs 最近一期非今日的历史记录（若全为今日则不报假跃迁）
-    prev_entries = [h for h in clean_hist if str(h["date"])[:10] < current_snap["date"]]
-    baseline = prev_entries[-1] if prev_entries else clean_hist[-1]
-    live_diff = _diff_snapshots(baseline, current_snap) if baseline else {"has_change": False, "layer_jump_map": {}}
+    # 1. 只有当「本期快照日期」还没有归档记录时，才用实时快照兜底比对。
+    #    定时任务已写下同期记录后一律走第 2 步——否则「实时报价 vs 归档」的
+    #    数据源差异（FRED 慢一天、报价含盘前）会被反复报成「今日跃迁」。
+    _have_rec_for_sess = any(str(h["date"])[:10] == current_snap["date"] for h in clean_hist)
+    if not _have_rec_for_sess:
+        prev_entries = [h for h in clean_hist if str(h["date"])[:10] < current_snap["date"]]
+        baseline = prev_entries[-1] if prev_entries else None
+        live_diff = _diff_snapshots(baseline, current_snap) if baseline else {"has_change": False, "layer_jump_map": {}}
 
-    if live_diff["has_change"]:
-        return {
-            "status": "live_jump",
-            "live": {
-                "from_date": str(baseline["date"])[:10],
-                "to_date": current_snap["date"],
-                **live_diff,
-            },
-            "last": None,
-            "history_len": len(clean_hist),
-            "layer_jump_map": live_diff["layer_jump_map"],
-        }
+        if live_diff["has_change"]:
+            return {
+                "status": "live_jump",
+                "live": {
+                    "from_date": str(baseline["date"])[:10],
+                    "to_date": current_snap["date"],
+                    # 该场收盘是否就是美东今天：决定文案写「今日」还是「补记」
+                    "is_today": current_snap["date"] == ref_date.strftime("%Y-%m-%d"),
+                    **live_diff,
+                },
+                "last": None,
+                "history_len": len(clean_hist),
+                "layer_jump_map": live_diff["layer_jump_map"],
+            }
 
     # 2. 今日无跃迁：向前扫描历史记录寻找最近一次状态跃迁
     for idx in range(len(clean_hist) - 1, 0, -1):
@@ -3907,8 +3927,11 @@ if STATE_HISTORY_FILE.exists():
     except Exception:
         state_history = []
 
+# 快照日期统一用「美东最近一个已收盘交易日」，与 state_history.json 的 date（广度 as-of）同口径。
+# 之前用 now_ny.date()：盘前会把今天标成 12-09，而归档里最新一条是 12-08，两个不同数据日直接相比。
+_session_ny = last_completed_session(now_ny)
 current_state_snap = {
-    "date": now_ny.date().strftime("%Y-%m-%d"),
+    "date": _session_ny.strftime("%Y-%m-%d"),
     "stress": layers["stress"]["level"],
     "valuation": layers["valuation"]["level"],
     "trend": layers["trend"]["level"],
@@ -4185,10 +4208,14 @@ if transition_info["status"] == "live_jump":
     _l_txt = " · ".join(c["txt"] for c in _lv["layer_changes"])
     _i_txt = "、".join(c["txt"] for c in _lv["item_changes"])
     _body = (_l_txt + (f"（细项：{_i_txt}）" if _i_txt else "")) if _l_txt else f"细项变动：{_i_txt}"
+    # 只有「该场收盘＝美东今天」才叫今日跃迁；否则是定时任务还没写入的补记
+    _is_today = bool(_lv.get("is_today"))
+    _tag_txt = "⚡ 今日状态跃迁" if _is_today else "⚡ 收盘跃迁 · 补记"
+    _meta_txt = f"较上期快照 {_lv['from_date']}" if _is_today else f"as-of {_lv['to_date']} ｜ 较上期 {_lv['from_date']}"
     st.markdown(
         f'<div class="trans-bar live-alert" style="--tr-color:{_tr_col};">'
-        f'<div><span class="trans-tag {_tag_cls}">⚡ 今日状态跃迁</span><b>{_body}</b></div>'
-        f'<span class="trans-meta mono">较上期快照 {_lv["from_date"]}</span>'
+        f'<div><span class="trans-tag {_tag_cls}">{_tag_txt}</span><b>{_body}</b></div>'
+        f'<span class="trans-meta mono">{_meta_txt}</span>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -4200,7 +4227,7 @@ elif transition_info["status"] == "past_jump":
     _summary = _l_txt if _l_txt else _i_txt
     st.markdown(
         f'<div class="trans-bar" style="--tr-color:#64748b;">'
-        f'<div><span class="trans-tag">状态跃迁追踪</span>上次变化：<b>{_days_lbl}</b>（{_ls["date"]} · {_summary}）｜ 今日三层无新跃迁</div>'
+        f'<div><span class="trans-tag">状态跃迁追踪</span>上次变化：<b>{_days_lbl}</b>（{_ls["date"]} · {_summary}）｜ 本场（{_session_ny.strftime("%m-%d")}）无新跃迁</div>'
         f'<span class="trans-meta mono">已归档 {transition_info["history_len"]} 期</span>'
         f'</div>',
         unsafe_allow_html=True,
@@ -4209,7 +4236,7 @@ elif transition_info["status"] == "stable":
     _ls = transition_info["last"]
     st.markdown(
         f'<div class="trans-bar" style="--tr-color:#3b82f6;">'
-        f'<div><span class="trans-tag">状态跃迁追踪</span>近 {transition_info["history_len"]} 期三层状态保持稳定，无级别跃迁（今日可按既定策略执行）</div>'
+        f'<div><span class="trans-tag">状态跃迁追踪</span>近 {transition_info["history_len"]} 期三层状态保持稳定，无级别跃迁（可按既定策略执行）</div>'
         f'<span class="trans-meta mono">{_ls["since"]} ~ {_ls["latest"]}</span>'
         f'</div>',
         unsafe_allow_html=True,

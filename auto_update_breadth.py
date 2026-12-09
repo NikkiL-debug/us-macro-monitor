@@ -378,7 +378,8 @@ _TH = {
     "hy_oas":     {"warn": 350.0,  "crit": 450.0},
     "hy_d20":     {"warn": 40.0,   "crit": 50.0},
     "ccc_oas":    {"warn": 1000.0, "crit": 1300.0},
-    "vix_ratio":  {"warn": 1.00,   "crit": 1.10},
+    # 与主程序 TH 同步：1.00→1.03 死区，避免 0.98↔1.01 的摆动翻灯
+    "vix_ratio":  {"warn": 1.03,   "crit": 1.10},
     "erp_pct":    {"warn": 35.0,   "crit": 20.0},
     # erp_buffer 仅展示、不投票（档位恒被 erp_pct 支配），保留是为了与主程序 TH 逐项对齐
     "erp_buffer": {"warn": 100.0,  "crit": 40.0},
@@ -485,14 +486,17 @@ def update_state_history() -> dict | None:
     if vix_s is not None and vix3m_s is not None and float(vix3m_s.iloc[-1]) > 0:
         vix_ratio = round(float(vix_s.iloc[-1]) / float(vix3m_s.iloc[-1]), 3)
 
-    # 拉取 RSP / SPY 60 天收盘算相对强度，并顺手补 SPX 最新收盘
+    # 拉取 RSP / SPY 60 天收盘算相对强度，并顺手补 SPX 最新收盘与 VIX 期限结构
+    # VIX 优先用行情源：FRED 的 VIXCLS/VIX3M 常慢一天（当天行只有 T10YIE/T10Y2Y 有值），
+    # 会让归档里的 vix 比页面落后一个交易日，从而在页面上报出「假跃迁」。
     rsp_spy_dev = None
     spx_px = float(spx_s.iloc[-1]) if spx_s is not None else None
+    vix_ratio_src = "fred"
     try:
         tq_kw = {"timeout": 15}
         if proxies:
             tq_kw["proxies"] = proxies
-        tq = Ticker(["RSP", "SPY", "^GSPC"], **tq_kw)
+        tq = Ticker(["RSP", "SPY", "^GSPC", "^VIX", "^VIX3M"], **tq_kw)
         h = tq.history(period="3mo", interval="1d")
         if isinstance(h, pd.DataFrame) and not h.empty:
             h = h.reset_index()
@@ -508,8 +512,16 @@ def update_state_history() -> dict | None:
             gspc_sub = h[h["symbol"] == "^GSPC"].dropna(subset=["close"]).sort_values("date")
             if not gspc_sub.empty:
                 spx_px = float(gspc_sub["close"].iloc[-1])
+            vix_sub = h[h["symbol"] == "^VIX"].dropna(subset=["close"]).sort_values("date")
+            vix3m_sub = h[h["symbol"] == "^VIX3M"].dropna(subset=["close"]).sort_values("date")
+            if not vix_sub.empty and not vix3m_sub.empty:
+                _v3m = float(vix3m_sub["close"].iloc[-1])
+                _vixq = float(vix_sub["close"].iloc[-1])
+                if _v3m > 0 and _vixq > 0:
+                    vix_ratio = round(_vixq / _v3m, 3)
+                    vix_ratio_src = "quote"
     except Exception as e:
-        log_msg(f"RSP/SPY/SPX fetch for state_history warning: {e}")
+        log_msg(f"RSP/SPY/SPX/VIX fetch for state_history warning: {e}")
 
     tnx_val = float(dgs10_s.iloc[-1]) if dgs10_s is not None else None
     fwd_eps = float(cfg.get("forward_eps") or 0)

@@ -3,7 +3,7 @@
 import ast
 import io
 import re
-from datetime import date
+from datetime import date, datetime, timedelta
 
 SRC = "us_macro_dashboard.py"
 tree = ast.parse(io.open(SRC, encoding="utf-8").read())
@@ -12,13 +12,14 @@ WANT = {
     "erp_percentile", "erp_at_percentile", "grade_high_bad", "grade_low_bad", "worst_of", "pill_cls",
     "normalize_tnx", "_dates_in_text", "_match_market_by_deadline", "summarize_layer",
     "pct_nudge", "grade_real10", "classify_rate_driver", "apply_trend_cap",
+    "last_completed_session",
 }
 
 TH = {
     "hy_oas": {"warn": 350.0, "crit": 450.0, "unit": "bps"},
     "hy_d20": {"warn": 40.0, "crit": 50.0, "unit": "bps"},
     "ccc_oas": {"warn": 1000.0, "crit": 1300.0, "unit": "bps"},
-    "vix_ratio": {"warn": 1.00, "crit": 1.10, "unit": "x"},
+    "vix_ratio": {"warn": 1.03, "crit": 1.10, "unit": "x"},
     "erp_pct": {"warn": 35.0, "crit": 20.0, "unit": "分位"},
     "erp_buffer": {"warn": 100.0, "crit": 40.0, "unit": "bp"},
     "real10": {"warn": 90.0, "crit": 95.0, "unit": "分位"},
@@ -40,7 +41,8 @@ _MONTH_LOOKUP = {
 }
 
 ns = {
-    "re": re, "date": date, "TH": TH, "LEVEL_RANK": LEVEL_RANK,
+    "re": re, "date": date, "datetime": datetime, "timedelta": timedelta,
+    "TH": TH, "LEVEL_RANK": LEVEL_RANK,
     "ERP_PCT_ANCHORS": ERP_PCT_ANCHORS, "_MONTH_LOOKUP": _MONTH_LOOKUP,
     "PCT_HIGH_TAG": 85.0,
 }
@@ -315,6 +317,25 @@ check("None -> None", _eap(None), None)
 for _p in (20.0, 35.0, 50.0, 62.0, 85.0):
     check(f"往返一致：{_p:.0f} 分位 -> ERP -> 分位",
           ns["erp_percentile"](_eap(_p)), _p)
+
+print("\n[16] 数据 as-of 统一口径：美东最近一个已收盘交易日")
+_lcs = ns["last_completed_session"]
+# 2026-12-07 是周一，2026-12-04 是周五
+check("周一 09:00（盘前）-> 上周五", _lcs(datetime(2026, 12, 7, 9, 0)), date(2026, 12, 4))
+check("周一 15:59（盘中）-> 上周五", _lcs(datetime(2026, 12, 7, 15, 59)), date(2026, 12, 4))
+check("周一 16:00（收盘）-> 当天", _lcs(datetime(2026, 12, 7, 16, 0)), date(2026, 12, 7))
+check("周一 23:30（盘后）-> 当天", _lcs(datetime(2026, 12, 7, 23, 30)), date(2026, 12, 7))
+check("周六 10:00 -> 上周五", _lcs(datetime(2026, 12, 5, 10, 0)), date(2026, 12, 4))
+check("周日 10:00 -> 上周五", _lcs(datetime(2026, 12, 6, 10, 0)), date(2026, 12, 4))
+# 本次困惑的实例：北京 12-09 18:16 = 美东 12-09 05:16 -> 12-08
+check("美东 12-09 05:16（北京 18:16）-> 12-08", _lcs(datetime(2026, 12, 9, 5, 16)), date(2026, 12, 8))
+
+print("\n[17] VIX 期限结构死区（1.00 -> 1.03）")
+check("比值 1.009（12-08 实际值）-> green（旧阈值会误报黄）",
+      ns["grade_high_bad"](1.009, "vix_ratio"), "green")
+check("比值 0.977（12-07 实际值）-> green", ns["grade_high_bad"](0.977, "vix_ratio"), "green")
+check("比值 1.05 -> yellow", ns["grade_high_bad"](1.05, "vix_ratio"), "yellow")
+check("比值 1.12 -> red", ns["grade_high_bad"](1.12, "vix_ratio"), "red")
 
 print("\n" + "=" * 52)
 if fails:
