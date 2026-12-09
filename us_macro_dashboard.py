@@ -4727,66 +4727,90 @@ with row1_l:
 
         default_tnx = float(min(max(round(tnx_yield, 2), 3.0), 6.5)) if tnx_yield is not None else 4.50
         default_erp = float(min(max(round(erp, 2), -0.5), 3.0)) if erp is not None else 0.50
-        if "whatif_tnx" not in st.session_state:
-            st.session_state["whatif_tnx"] = default_tnx
-        if "whatif_erp" not in st.session_state:
-            st.session_state["whatif_erp"] = default_erp
+        default_eps = float(cfg["forward_eps"]) if cfg.get("forward_eps") else 420.0
+        for _sk, _sv in (("whatif_tnx", default_tnx), ("whatif_erp", default_erp), ("whatif_eps", default_eps)):
+            if _sk not in st.session_state:
+                st.session_state[_sk] = _sv
 
-        wc_l, wc_r = st.columns([3.2, 1.1])
-        wc_l.caption(
-            f"🎛️ **What-If 估值压力测试**（当前实时锚：10Y `{default_tnx:.2f}%` / ERP `{default_erp:+.2f}%`）"
-        )
-        if wc_r.button("↺ 重置为当前值", key="btn_reset_whatif", width="stretch"):
-            st.session_state["whatif_tnx"] = default_tnx
-            st.session_state["whatif_erp"] = default_erp
-            st.rerun()
+        # 折叠：它是「偶尔算一次」的换算器，不该和三层状态卡抢首屏
+        with st.expander("🎛️ 估值敏感度换算器（非预测 · 点开拖滑块）", expanded=False):
+            st.caption(
+                "输出 = **EPS × 100 ÷ (10Y + ERP)**。本质是同一组数字的换算——"
+                "你设的目标 ERP 就是你的结论，它不含盈利增长与时间维度，"
+                "给的是**敏感度**，不是目标价。"
+                f"当前实时锚：10Y `{default_tnx:.2f}%` / ERP `{default_erp:+.2f}%` / EPS `${default_eps:.2f}`"
+            )
 
-        # 一键情景：把「利率冲击 / 杀估值 / 双杀」三条常用路径固化，省得每次手拨两个滑块。
-        # ERP 的目标值由 ERP_PCT_ANCHORS 反解（35 分位 → 1.50%），不在这里写死数字。
-        _scen_defs = [
-            ("利率 +50bp", "10Y 上行 50bp、ERP 保持不变：只看折现率", 0.5, None),
-            ("ERP 回 35 分位", f"10Y 不动、ERP 回到 35 分位（≈{erp_at_percentile(35.0):.2f}%）", 0.0, 35.0),
-            ("双杀", f"10Y +50bp 且 ERP 回 35 分位（≈{erp_at_percentile(35.0):.2f}%）", 0.5, 35.0),
-        ]
-        _scen_vals = []
-        for _lbl, _help, _dt, _pct in _scen_defs:
-            _tnx = float(min(max(default_tnx + _dt, 3.0), 6.5))
-            _erp = float(min(max(erp_at_percentile(_pct) if _pct is not None else default_erp, -0.5), 3.0))
-            _scen_vals.append((_lbl, _tnx, _erp, _help))
-        _sc_cols = st.columns(3)
-        for _i, (_lbl, _tnx, _erp, _help) in enumerate(_scen_vals):
-            if _sc_cols[_i].button(_lbl, key=f"btn_scen_{_i}", help=_help, width="stretch"):
-                st.session_state["whatif_tnx"] = _tnx
-                st.session_state["whatif_erp"] = _erp
+            # 一键情景：把「利率冲击 / 杀估值 / 双杀」三条常用路径固化，省得每次手拨滑块。
+            # ERP 的目标值由 ERP_PCT_ANCHORS 反解（35 分位 → 1.50%），不在这里写死数字。
+            _scen_defs = [
+                ("利率 +50bp", "10Y 上行 50bp、ERP 保持不变：只看折现率", 0.5, None, 0.0, None),
+                ("ERP 回 35 分位", f"10Y 不动、ERP 回到 35 分位（≈{erp_at_percentile(35.0):.2f}%）", 0.0, 35.0, 0.0, None),
+                ("双杀", f"10Y +50bp 且 ERP 回 35 分位（≈{erp_at_percentile(35.0):.2f}%）", 0.5, 35.0, 0.0, None),
+                ("EPS −5%", "只砍盈利 5%，利率与溢价都不动", 0.0, None, -0.05, "mult"),
+            ]
+            _scen_vals = []
+            for _lbl, _help, _dt, _pct, _deps, _mode in _scen_defs:
+                _tnx_v = float(min(max(default_tnx + _dt, 3.0), 6.5))
+                _erp_v = float(min(max(erp_at_percentile(_pct) if _pct is not None else default_erp, -0.5), 3.0))
+                _eps_v = float(min(max(default_eps * (1 + _deps) if _mode == "mult" else default_eps, 250.0), 550.0))
+                _scen_vals.append((_lbl, _tnx_v, _erp_v, _eps_v, _help))
+            _sc_cols = st.columns(4)
+            for _i, (_lbl, _tnx_v, _erp_v, _eps_v, _help) in enumerate(_scen_vals):
+                if _sc_cols[_i].button(_lbl, key=f"btn_scen_{_i}", help=_help, width="stretch"):
+                    st.session_state["whatif_tnx"] = _tnx_v
+                    st.session_state["whatif_erp"] = _erp_v
+                    st.session_state["whatif_eps"] = _eps_v
+                    st.rerun()
+
+            # 当前滑块恰好等于某个预设时给出标签，避免「不知道自己在哪个情景里」
+            _cur_tnx = float(st.session_state["whatif_tnx"]) if "whatif_tnx" in st.session_state else default_tnx
+            _cur_erp = float(st.session_state["whatif_erp"]) if "whatif_erp" in st.session_state else default_erp
+            _cur_eps = float(st.session_state["whatif_eps"]) if "whatif_eps" in st.session_state else default_eps
+            _active_scen = next(
+                (_lbl for _lbl, _t, _e, _p, _h in _scen_vals
+                 if abs(_cur_tnx - _t) < 1e-9 and abs(_cur_erp - _e) < 1e-9 and abs(_cur_eps - _p) < 1e-9),
+                "",
+            )
+            _rc_l, _rc_r = st.columns([3.2, 1.1])
+            if _active_scen:
+                _rc_l.caption(f"当前情景：**{_active_scen}**（非实时锚，点「↺ 重置」回到实时）")
+            if _rc_r.button("↺ 重置为当前值", key="btn_reset_whatif", width="stretch"):
+                st.session_state["whatif_tnx"] = default_tnx
+                st.session_state["whatif_erp"] = default_erp
+                st.session_state["whatif_eps"] = default_eps
                 st.rerun()
 
-        # 当前滑块恰好等于某个预设时给出标签，避免「不知道自己在哪个情景里」
-        _cur_tnx = float(st.session_state["whatif_tnx"]) if "whatif_tnx" in st.session_state else default_tnx
-        _cur_erp = float(st.session_state["whatif_erp"]) if "whatif_erp" in st.session_state else default_erp
-        _active_scen = next(
-            (_lbl for _lbl, _t, _e, _h in _scen_vals
-             if abs(_cur_tnx - _t) < 1e-9 and abs(_cur_erp - _e) < 1e-9),
-            "",
-        )
-        if _active_scen:
-            st.caption(f"当前情景：**{_active_scen}**（非实时锚，点「↺ 重置为当前值」回到实时）")
+            sc1, sc2, sc3 = st.columns(3)
+            sim_tnx = sc1.slider("假设 10Y 美债收益率 (%)", 3.00, 6.50, step=0.01, key="whatif_tnx")
+            sim_erp = sc2.slider("假设目标 ERP 补偿 (%)", -0.50, 3.00, step=0.05, key="whatif_erp")
+            sim_eps = sc3.slider("假设 forward EPS ($)", 250.0, 550.0, step=1.0, key="whatif_eps")
+            implied_ey = sim_tnx + sim_erp
+            implied_pe = 100.0 / implied_ey if implied_ey > 0 else 0
+            implied_spx = sim_eps * implied_pe
+            upside = ((implied_spx / spx_px) - 1) * 100 if spx_px else 0
+            up_color = "#10b981" if upside >= 0 else "#ef4444"
 
-        sc1, sc2 = st.columns(2)
-        sim_tnx = sc1.slider("假设 10Y 美债收益率 (%)", 3.00, 6.50, step=0.01, key="whatif_tnx")
-        sim_erp = sc2.slider("假设目标 ERP 补偿 (%)", -0.50, 3.00, step=0.05, key="whatif_erp")
-        implied_ey = sim_tnx + sim_erp
-        implied_pe = 100.0 / implied_ey if implied_ey > 0 else 0
-        implied_spx = cfg["forward_eps"] * implied_pe
-        upside = ((implied_spx / spx_px) - 1) * 100 if spx_px else 0
-        up_color = "#10b981" if upside >= 0 else "#ef4444"
-        st.markdown(
-            f'<div class="whatif-result mono">'
-            f'推演情景：10Y = <b>{sim_tnx:.2f}%</b> · ERP = <b>{sim_erp:+.2f}%</b> &nbsp;→&nbsp; '
-            f'合理远期 P/E <b>{implied_pe:.1f}x</b> · 隐含标普点位 <b>{implied_spx:,.0f}</b> '
-            f'(<span style="color:{up_color};font-weight:700;">{upside:+.1f}%</span>)'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
+            # 弹性：在当前 E/P 处，每 +10bp 约跌多少（−ΔEY/EY），换算成点数更能直接用
+            _el_pct = (0.10 / implied_ey * 100.0) if implied_ey > 0 else 0.0
+            _el_pts = -implied_spx * _el_pct / 100.0
+            # 变动拆解（乘法口径，ln 可加）：利率/溢价一路、EPS 一路
+            _base_ey = (erp + tnx_yield) if (erp is not None and tnx_yield is not None) else implied_ey
+            _rate_part = -((implied_ey / _base_ey) - 1.0) * 100.0 if _base_ey else 0.0
+            _eps_part = ((sim_eps / default_eps) - 1.0) * 100.0 if default_eps else 0.0
+
+            st.markdown(
+                f'<div class="whatif-result mono">'
+                f'推演情景：10Y = <b>{sim_tnx:.2f}%</b> · ERP = <b>{sim_erp:+.2f}%</b> · EPS = <b>${sim_eps:.2f}</b>'
+                f' &nbsp;→&nbsp; 隐含远期 P/E <b>{implied_pe:.1f}x</b> · 隐含标普点位 <b>{implied_spx:,.0f}</b> '
+                f'(<span style="color:{up_color};font-weight:700;">{upside:+.1f}%</span>)'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            st.caption(
+                f"弹性：E/P 每 +10bp ≈ **−{_el_pct:.2f}%**（约 {_el_pts:+,.0f} 点）"
+                f" ｜ 本次变动拆解：利率/溢价 **{_rate_part:+.1f}%** ＋ EPS **{_eps_part:+.1f}%**"
+            )
 
         if erp is None:
             erp_sig_txt = "等待标普 500 与 10Y 美债行情加载后生成动态判断。"
