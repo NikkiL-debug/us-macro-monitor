@@ -9,7 +9,7 @@ SRC = "us_macro_dashboard.py"
 tree = ast.parse(io.open(SRC, encoding="utf-8").read())
 
 WANT = {
-    "erp_percentile", "grade_high_bad", "grade_low_bad", "worst_of", "pill_cls",
+    "erp_percentile", "erp_at_percentile", "grade_high_bad", "grade_low_bad", "worst_of", "pill_cls",
     "normalize_tnx", "_dates_in_text", "_match_market_by_deadline", "summarize_layer",
     "pct_nudge", "grade_real10", "classify_rate_driver", "apply_trend_cap",
 }
@@ -302,6 +302,19 @@ for _b, _r, _c, _a in (
     _main_lv = ns["apply_trend_cap"](_main_lay, _b, _c)["level"]
     _auto_lv = _ans["_trend_cap"](_b, _r, _c, _a)
     check(f"趋势层封顶口径一致 广度{_b}/RSP{_r}/CTA{_c}/AAII{_a}", (_auto_lv, _main_lv), (_main_lv, _main_lv))
+
+print("\n[15] What-If 一键情景：ERP 分位反解（不能写死 1.50）")
+_eap = ns["erp_at_percentile"]
+check("35 分位 -> ERP 1.50%", _eap(35.0), 1.5)
+check("50 分位 -> ERP 2.00%", _eap(50.0), 2.0)
+check("20 分位 -> ERP 0.90%（红区边界，0.5%→12 / 1.0%→22 插值）", _eap(20.0), 0.9)
+check("分位居中值不变（85 分位 -> 3.50%）", _eap(85.0), 3.5)
+check("低于最低分位 -> 截断到 0.0%", _eap(0.0), 0.0)
+check("高于最高分位 -> 截断到 4.0%", _eap(100.0), 4.0)
+check("None -> None", _eap(None), None)
+for _p in (20.0, 35.0, 50.0, 62.0, 85.0):
+    check(f"往返一致：{_p:.0f} 分位 -> ERP -> 分位",
+          ns["erp_percentile"](_eap(_p)), _p)
 
 print("\n" + "=" * 52)
 if fails:

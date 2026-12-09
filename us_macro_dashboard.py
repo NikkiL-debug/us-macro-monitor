@@ -2563,7 +2563,8 @@ TH = {
     # 估值与赔率层
     "erp_pct":     {"warn": 35.0,  "crit": 20.0,  "unit": "分位"},
     # erp_buffer 只做展示（KPI 副行 + 缓冲表），**不参与层投票**：
-    #   ERP 分位 20 → ERP≈0.94%，而 buffer crit=40bp 更靠里、warn=100bp 落在 ERP 22 分位
+    #   ERP 分位 20 → ERP≈0.90%（锚点 0.5%→12 分位、1.0%→22 分位 插值），
+    #   而 buffer crit=40bp 更靠里、warn=100bp 落在 ERP 22 分位
     #   （已是红档）→ 它的档位恒被 erp_pct 支配，独立投票权 = 0。腾出的票给 real10。
     "erp_buffer":  {"warn": 100.0, "crit": 40.0,  "unit": "bp"},
     # 10Y 实际利率（DFII10）：本归档 888 个观测，中位 1.97 / p90 2.42 / p95 2.64 / max 2.95（%）。
@@ -2701,6 +2702,25 @@ def erp_percentile(erp_val):
     for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
         if x0 <= erp_val <= x1:
             return round(y0 + (erp_val - x0) / (x1 - x0) * (y1 - y0), 1)
+    return None
+
+
+def erp_at_percentile(target_pct):
+    """erp_percentile 的反函数：给定经验分位，反解需要的 ERP（%）。
+
+    用途：一键情景里「ERP 回 35 分位」不该写死 1.50，必须从 ERP_PCT_ANCHORS 反解，
+    否则以后调锚点，情景按钮会和分位判定不一致。
+    """
+    if target_pct is None:
+        return None
+    pts = ERP_PCT_ANCHORS
+    if target_pct <= pts[0][1]:
+        return pts[0][0]
+    if target_pct >= pts[-1][1]:
+        return pts[-1][0]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if y0 <= target_pct <= y1:
+            return round(x0 + (target_pct - y0) / (y1 - y0) * (x1 - x0), 3)
     return None
 
 
@@ -4720,6 +4740,36 @@ with row1_l:
             st.session_state["whatif_tnx"] = default_tnx
             st.session_state["whatif_erp"] = default_erp
             st.rerun()
+
+        # 一键情景：把「利率冲击 / 杀估值 / 双杀」三条常用路径固化，省得每次手拨两个滑块。
+        # ERP 的目标值由 ERP_PCT_ANCHORS 反解（35 分位 → 1.50%），不在这里写死数字。
+        _scen_defs = [
+            ("利率 +50bp", "10Y 上行 50bp、ERP 保持不变：只看折现率", 0.5, None),
+            ("ERP 回 35 分位", f"10Y 不动、ERP 回到 35 分位（≈{erp_at_percentile(35.0):.2f}%）", 0.0, 35.0),
+            ("双杀", f"10Y +50bp 且 ERP 回 35 分位（≈{erp_at_percentile(35.0):.2f}%）", 0.5, 35.0),
+        ]
+        _scen_vals = []
+        for _lbl, _help, _dt, _pct in _scen_defs:
+            _tnx = float(min(max(default_tnx + _dt, 3.0), 6.5))
+            _erp = float(min(max(erp_at_percentile(_pct) if _pct is not None else default_erp, -0.5), 3.0))
+            _scen_vals.append((_lbl, _tnx, _erp, _help))
+        _sc_cols = st.columns(3)
+        for _i, (_lbl, _tnx, _erp, _help) in enumerate(_scen_vals):
+            if _sc_cols[_i].button(_lbl, key=f"btn_scen_{_i}", help=_help, width="stretch"):
+                st.session_state["whatif_tnx"] = _tnx
+                st.session_state["whatif_erp"] = _erp
+                st.rerun()
+
+        # 当前滑块恰好等于某个预设时给出标签，避免「不知道自己在哪个情景里」
+        _cur_tnx = float(st.session_state["whatif_tnx"]) if "whatif_tnx" in st.session_state else default_tnx
+        _cur_erp = float(st.session_state["whatif_erp"]) if "whatif_erp" in st.session_state else default_erp
+        _active_scen = next(
+            (_lbl for _lbl, _t, _e, _h in _scen_vals
+             if abs(_cur_tnx - _t) < 1e-9 and abs(_cur_erp - _e) < 1e-9),
+            "",
+        )
+        if _active_scen:
+            st.caption(f"当前情景：**{_active_scen}**（非实时锚，点「↺ 重置为当前值」回到实时）")
 
         sc1, sc2 = st.columns(2)
         sim_tnx = sc1.slider("假设 10Y 美债收益率 (%)", 3.00, 6.50, step=0.01, key="whatif_tnx")
