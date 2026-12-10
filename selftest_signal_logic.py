@@ -16,7 +16,7 @@ WANT = {
     "pct_nudge", "grade_real10", "classify_rate_driver", "apply_trend_cap",
     "last_completed_session", "sep_change_bp", "policy_gap_bp",
     "fmt_policy_range", "build_sep_svg",
-    "parse_iso_date", "_next_from_schedule",
+    "parse_iso_date", "_next_from_schedule", "_asof_range",
 }
 
 TH = {
@@ -445,6 +445,16 @@ check("now_dt=None 时行为不变（向后兼容）", _nfs(_SCHED, date(2026, 1
 check("非当天不受影响", _nfs(_SCHED, date(2026, 12, 10), "FOMC", "t",
       datetime(2026, 12, 10, 23, 0), same_day_hour=15)["date_str"], "2027-01-27")
 check("表里全过期 -> None", _nfs([("2020-01-01", False)], date(2026, 12, 9), "FOMC", "t"), None)
+
+print("\n[22] 层卡 as-of 区间（三层数据天然不同步，必须一眼看得出）")
+_ar = ns["_asof_range"]
+check("单一日期只显示月-日", _ar("2026-12-09"), "12-09")
+check("两天 -> 起~止", _ar("2026-12-07", "2026-12-09"), "12-07 ~ 12-09")
+check("乱序自动排序", _ar("2026-12-09", "2026-12-07", "2026-12-08"), "12-07 ~ 12-09")
+check("同日重复去重", _ar("2026-12-09", "2026-12-09"), "12-09")
+check("None/空串被忽略", _ar("2026-12-09", None, ""), "12-09")
+check("全空 -> —", _ar(None, ""), "—")
+check("datetime 对象也能吃", _ar(datetime(2026, 12, 7), "2026-12-09"), "12-07 ~ 12-09")
 
 print("\n" + "=" * 52)
 if fails:

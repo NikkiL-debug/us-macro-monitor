@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import csv
 import hmac
+import io
 import json
 import os
 import re
@@ -687,6 +689,10 @@ div[data-testid="stVerticalBlock"] > div:has(.layer-grid) {
 }
 .layer-verdict { font-size: 1.02rem; font-weight: 700; line-height: 1.25; }
 .layer-count { font-size: 0.72rem; color: #94a3b8; margin-top: 3px; }
+.layer-asof {
+    float: right; font-family: 'JetBrains Mono', monospace;
+    font-size: 0.66rem; color: #64748b;
+}
 .layer-items { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .layer-item {
     display: flex; flex-direction: column; gap: 2px;
@@ -3170,10 +3176,97 @@ with st.spinner("正在并行连接 Yahoo Finance、FRED 信用数据库与 Poly
 
 quotes = mkt["quotes"]
 hist_map = mkt["history"]
-fred_df = fred_res["df"]
+fred_df = fred_res["df"].copy() if hasattr(fred_res["df"], "copy") else fred_res["df"]
 
 
 # ---- 7.2 指标计算 ----
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_treasury_curve(proxy_enabled: bool, proxy_url: str) -> dict | None:
+    """美国财政部官方日频收益率曲线（nominal + real），返回最新一个交易日及前一天。
+
+    为什么需要它：FRED 的 DGS10 / DGS2 / DFII10 / T10YIE 都是**次日**才同步，
+    而财政部当天 18:00 ET 就发布当天收盘。实测 12-03 / 12-04 / 12-07 三天，
+    Treasury 与 FRED 的 10Y、2Y、实际利率、breakeven **逐项完全一致**（差 0.00）——
+    它是 FRED 的上游同源数据，不是第二套口径，只是快 1–2 天。
+
+    返回 None 时调用方回退 FRED（失败绝不阻断首屏）。
+    """
+    proxies = get_proxies(proxy_enabled, proxy_url)
+    session = make_session(proxies)
+    base = ("https://home.treasury.gov/resource-center/data-chart-center/"
+            "interest-rates/daily-treasury-rates.csv/{y}/all"
+            "?type={t}&field_tdr_date_value={y}&page&_format=csv")
+
+    def _rows(kind: str, year: int):
+        try:
+            r = session.get(base.format(y=year, t=kind), timeout=12)
+            if r.status_code != 200 or "Date" not in r.text[:300]:
+                return None
+            got = list(csv.DictReader(io.StringIO(r.text)))
+            return got or None
+        except Exception:
+            return None
+
+    def _sorted(rows):
+        out = []
+        for row in rows or []:
+            try:
+                d = datetime.strptime((row.get("Date") or "").strip(), "%m/%d/%Y").date()
+            except Exception:
+                continue
+            out.append((d, row))
+        out.sort(key=lambda x: x[0], reverse=True)
+        return out
+
+    def _v(row, *keys):
+        if not row:
+            return None
+        for k in keys:
+            raw = (row.get(k) or "").strip()
+            if not raw:
+                continue
+            try:
+                return float(raw)
+            except Exception:
+                continue
+        return None
+
+    yr = datetime.now(timezone.utc).year
+    nom = _rows("daily_treasury_yield_curve", yr) or _rows("daily_treasury_yield_curve", yr - 1)
+    real = _rows("daily_treasury_real_yield_curve", yr) or _rows(
+        "daily_treasury_real_yield_curve", yr - 1)
+    nom = _sorted(nom)
+    if not nom:
+        return None
+    real = _sorted(real)
+
+    # 实际利率只在与名义值同一天时才算 breakeven，否则宁缺勿错（跨日相减会造出假 bp）
+    real_by_day = {d: row for d, row in real}
+
+    def _pack(idx):
+        d, row = nom[idx]
+        rrow = real_by_day.get(d)
+        d10 = _v(row, "10 Yr", "10 YR")
+        d2 = _v(row, "2 Yr", "2 YR")
+        r10 = _v(rrow, "10 YR", "10 Yr")
+        return {
+            "date": d.strftime("%Y-%m-%d"),
+            "dgs10": d10,
+            "dgs2": d2,
+            "dfii10": r10,
+            "t10yie": round(d10 - r10, 2) if (d10 is not None and r10 is not None) else None,
+            "t10y2y": round(d10 - d2, 2) if (d10 is not None and d2 is not None) else None,
+        }
+
+    cur = _pack(0)
+    prev = _pack(1) if len(nom) > 1 else None
+    if prev:
+        cur["prev_date"] = prev["date"]
+        for k in ("dgs10", "dgs2", "dfii10", "t10yie", "t10y2y"):
+            cur[f"prev_{k}"] = prev.get(k)
+    return cur
+
+
 def _fred_series(col: str):
     if fred_df.empty or col not in fred_df.columns:
         return None
@@ -3212,6 +3305,35 @@ def _fred_delta_n(col: str, n: int, scale: float = 1.0):
     if s is None or len(s) < n + 1:
         return None
     return float((s.iloc[-1] - s.iloc[-(n + 1)]) * scale)
+
+# ---- Treasury 官方日频曲线补最新 1–2 天（只补内存，不写回 CSV）----
+# FRED 的 DGS10 / DGS2 / DFII10 / T10YIE 都**次日**才同步，而财政部当天 18:00 ET
+# 就发布当天收盘（同日数值与 FRED 逐项一致，见 fetch_treasury_curve 的说明）。
+# 把新观测接到内存归档末尾后，latest_fred / _fred_delta_n / 归档分位一次性全部受益，
+# 而且「名义 = 实际利率 + 通胀预期」与各自的 Δ20d 自动同 as-of，不会拼不上。
+_TREAS_COLS = {"DGS10": "dgs10", "DGS2": "dgs2", "DFII10": "dfii10",
+               "T10YIE": "t10yie", "T10Y2Y": "t10y2y"}
+rate_src = "FRED"
+rate_filled = 0
+_treas = fetch_treasury_curve(proxy_enabled, proxy_url)
+if _treas and _treas.get("date") and not fred_df.empty:
+    _td = pd.Timestamp(_treas["date"])
+    # 逐列判断：归档里 12-08/12-09 这种「部分列有值」的行很常见（FRED 各序列更新节奏不同），
+    # 所以不能拿「整表最大日期」当判据——那会让 DGS10 停在 12-07、DFII10 停在 12-08，
+    # 拼出「5.01 = 2.88 + 2.11」这种三个数据日的伪等式。
+    for _c, _k in _TREAS_COLS.items():
+        _v = _treas.get(_k)
+        if _v is None or _c not in fred_df.columns:
+            continue
+        _s = fred_df[_c].dropna()
+        _last = _s.index.max() if len(_s) else None
+        if _last is None or _td > _last:
+            fred_df.loc[_td, _c] = _v
+            rate_filled += 1
+    if rate_filled:
+        fred_df = fred_df.sort_index()
+        rate_src = "TREASURY"
+
 
 
 def last_completed_session(ny_dt: datetime) -> date:
@@ -3267,6 +3389,8 @@ def _src_label(src: str | None, asof: str | None) -> str:
         return f"Stooq 收盘 {mmdd}"
     if src == "fred":
         return f"FRED 收盘 {mmdd}"
+    if src == "treasury":
+        return f"UST 官方曲线 {mmdd}"
     return f"{src} {mmdd}"
 
 
@@ -3294,18 +3418,31 @@ def normalize_tnx(raw, dgs10_ref):
 
 
 dgs10_fred, dgs10_chg_pct, dgs10_dt = _fred_price_chg_date("DGS10")
+# 收益率各分量均取自「已把 Treasury 最新观测接到末尾」的 fred_df（见上方补数据段），
+# 因此 dgs10_fred / real_rate / breakeven / curve_2s10s 天然同一个 as-of。
+dgs2_val, dgs2_chg, dgs2_dt = latest_fred("DGS2")
+real_rate, _, real_dt = latest_fred("DFII10")
+breakeven, _, be_dt = latest_fred("T10YIE")
+curve_2s10s, curve_chg, curve_dt = latest_fred("T10Y2Y")
+
+# 10Y 名义统一用「收盘口径」，不再拿 ^TNX 实时值参与 ERP 与利率分解：
+# 混用会让「名义 = 实际利率 + 通胀预期」拼不上（实测 4.94 vs 2.88+2.11 = 4.99，差 5bp）。
+# 盘中 ^TNX 只作为附注，见 tnx_intraday。
+tnx_yield = dgs10_fred
+tnx_chg = dgs10_chg_pct
+tnx_src = rate_src.lower()
+tnx_asof = dgs10_dt
+tnx_from_fred = True
+
 _q_tnx = quotes.get("^TNX") or {}
-tnx_yield = normalize_tnx(_q_tnx.get("price"), dgs10_fred)
-tnx_chg = _q_tnx.get("change_pct", 0.0)
-tnx_src = _q_tnx.get("source") if tnx_yield is not None else None
-tnx_asof = _q_tnx.get("as_of") if tnx_yield is not None else None
-tnx_from_fred = False
-if tnx_yield is None and dgs10_fred is not None:
-    tnx_yield = dgs10_fred
-    tnx_chg = dgs10_chg_pct
-    tnx_src = "fred"
-    tnx_asof = dgs10_dt
-    tnx_from_fred = True
+tnx_intraday = None
+_tnx_in_session = (
+    now_ny.weekday() < 5
+    and (now_ny.hour > 9 or (now_ny.hour == 9 and now_ny.minute >= 30))
+    and now_ny.hour < 16
+)
+if _tnx_in_session:
+    tnx_intraday = normalize_tnx(_q_tnx.get("price"), dgs10_fred)
 
 _q_spx = quotes.get("^GSPC") or {}
 spx_px = _q_spx.get("price")
@@ -3348,16 +3485,28 @@ tnx_stale = (tnx_yield is not None and tnx_lag > 1)
 
 fwd_pe = (spx_px / cfg["forward_eps"]) if (spx_px and cfg["forward_eps"] > 0) else None
 earnings_yield = (100.0 / fwd_pe) if fwd_pe else None
-erp = (earnings_yield - tnx_yield) if (earnings_yield is not None and tnx_yield is not None) else None
+# ERP = E/P − 10Y，两端必须同一天：混用会让「指数跌了 2% 而利率还停在前天」变成
+# 一个凭空变便宜的假赔率。行情源挂了 SPX 会退回 FRED（慢一天），此时把 10Y 也退回同日。
+_erp_spx_date = str(spx_asof)[:10] if spx_asof else ""
+_erp_tnx = tnx_yield
+_erp_tnx_date = str(dgs10_dt)[:10] if dgs10_dt else ""
+_erp_mixed = bool(_erp_spx_date and _erp_tnx_date and _erp_spx_date != _erp_tnx_date)
+if _erp_mixed:
+    _s10 = _fred_series("DGS10")
+    if _s10 is not None:
+        _sub = _s10[_s10.index <= pd.Timestamp(_erp_spx_date)]
+        if len(_sub):
+            _erp_tnx = float(_sub.iloc[-1])
+            _erp_tnx_date = _erp_spx_date
+
+erp = (earnings_yield - _erp_tnx) if (earnings_yield is not None and _erp_tnx is not None) else None
 erp_pct = erp_percentile(erp)
 erp_buffer_bp = round(erp * 100.0, 0) if erp is not None else None
 
 hy_oas, hy_chg, hy_dt = latest_fred("HY_OAS")
 ig_oas, _, ig_dt = latest_fred("IG_OAS")
 ccc_oas, _, ccc_dt = latest_fred("CCC_OAS")
-real_rate, _, _ = latest_fred("DFII10")
-breakeven, _, _ = latest_fred("T10YIE")
-curve_2s10s, curve_chg, curve_dt = latest_fred("T10Y2Y")
+# real_rate / breakeven / curve_2s10s 已在「收益率口径统一」段取好（可能被 Treasury 覆盖），此处不再重取
 hy_bps = hy_oas * 100.0 if hy_oas is not None else None
 ccc_bps = ccc_oas * 100.0 if ccc_oas is not None else None
 
@@ -3433,8 +3582,8 @@ if _vix_s is not None and _vix3m_s is not None:
 dgs10_d5_bp = _fred_delta_n("DGS10", 5, 100.0)
 dgs10_d20_bp = _fred_delta_n("DGS10", 20, 100.0)
 
-dgs2_val, dgs2_chg, dgs2_dt = latest_fred("DGS2")
 dgs2_d20_bp = _fred_delta_n("DGS2", 20, 100.0)
+# dgs2_val 已在上方统一段取好（Treasury 优先），这里只补兜底与 20 日变化
 if dgs2_val is None and dgs10_fred is not None and curve_2s10s is not None:
     dgs2_val = round(dgs10_fred - curve_2s10s, 3)
     dgs2_dt = curve_dt or dgs10_dt
@@ -3826,6 +3975,7 @@ _erp_note = (
     f"ERP {_fmt(erp, '%', 2, sign=True)}"
     + (f" · {_erp_delta}" if _erp_delta else "")
     + (f" · 归零余量 {erp_buffer_bp:+.0f}bp" if erp_buffer_bp is not None else "")
+    + (f" · 10Y@{_fmt_mmdd(_erp_tnx_date)} 配对" if _erp_mixed else "")
     + f" · {_eps_tag}"
 )
 
@@ -3929,10 +4079,37 @@ items_trend = [
     },
 ]
 
+def _asof_range(*dates) -> str:
+    """把一组数据日期压成「最早 ~ 最晚」，同一日就只显示一个。
+
+    存在的理由：三层的数据天然不同步（HY/CCC 靠 FRED 慢一天、广度靠 Actions、
+    VIX/SPX 走实时、AAII 周更），以前只在 note 里零散标日期，用户很难一眼看出
+    「这一层的结论是用哪几天的数据拼的」。
+    """
+    ds = sorted({str(d)[:10] for d in dates if d and str(d) not in ("None", "")})
+    if not ds:
+        return "—"
+    if len(ds) == 1:
+        return ds[0][5:]
+    return f"{ds[0][5:]} ~ {ds[-1][5:]}"
+
+
 layers = {
-    "stress": {"items": items_stress, **summarize_layer(items_stress)},
-    "valuation": {"items": items_valuation, **summarize_layer(items_valuation)},
-    "trend": {"items": items_trend, **summarize_layer(items_trend)},
+    "stress": {
+        "items": items_stress,
+        **summarize_layer(items_stress),
+        "asof": _asof_range(hy_dt, ccc_dt, vix_asof),
+    },
+    "valuation": {
+        "items": items_valuation,
+        **summarize_layer(items_valuation),
+        "asof": _asof_range(dgs10_dt, spx_asof, cfg.get("eps_updated")),
+    },
+    "trend": {
+        "items": items_trend,
+        **summarize_layer(items_trend),
+        "asof": _asof_range(cfg.get("breadth_as_of"), spx_asof, cfg.get("aaii_updated")),
+    },
 }
 
 # RSP/SPY 单指标不得独立把趋势层打红：需广度或 CTA 共证（规则见 apply_trend_cap）。
@@ -4305,6 +4482,51 @@ if poly_prob is not None:
 
 sync_chip = "CLOUD SYNC" if storage_mode == "github" else "LOCAL MODE"
 _fred_rows = len(fred_df) if not fred_df.empty else 0
+
+# ---- 实时时钟（秒级）----
+# Streamlit 的 markdown 不会执行 <script>（innerHTML 插入的脚本被浏览器忽略），
+# 所以这里用 <iframe srcdoc>：srcdoc 是一份独立文档，其中的 script 会正常执行。
+# 时区走 Intl，美东自动处理 EDT/EST 切换，不用手算 UTC−4/−5。
+# 注意：iframe 只负责「现在几点」，不参与任何数据判定——数据时效另有 as-of 标注。
+_CLOCK_DOC = (
+    "<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;"
+    "font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;}"
+    ".wrap{display:flex;gap:10px;align-items:center}"
+    ".chip{background:rgba(6,9,19,.65);border:1px solid rgba(148,163,184,.14);"
+    "border-radius:8px;padding:5px 10px;font-size:12px;color:#cbd5e1;white-space:nowrap}"
+    ".chip b{color:#64748b;font-weight:600;margin-right:5px;font-size:11px}"
+    "</style>"
+    "<div class='wrap'>"
+    "<div class='chip'><b id='tzn'>NY</b><span id='nyt'>--:--:--</span></div>"
+    "<div class='chip'><b>BJ/SG</b><span id='bjt'>--:--:--</span></div>"
+    "</div>"
+    "<script>"
+    "(function(){"
+    "function fmt(d,tz){"
+    "try{var p=new Intl.DateTimeFormat('en-US',{timeZone:tz,year:'numeric',"
+    "month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',"
+    "hour12:false}).formatToParts(d),o={};p.forEach(function(x){o[x.type]=x.value});"
+    "var hh=o.hour==='24'?'00':o.hour;"
+    "return o.year+'-'+o.month+'-'+o.day+' '+hh+':'+o.minute+':'+o.second;}catch(e){return '--:--:--'}}"
+    "function tzname(d){"
+    "try{var q=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',"
+    "timeZoneName:'short'}).formatToParts(d),r='NY';"
+    "q.forEach(function(x){if(x.type==='timeZoneName')r=x.value});return r;}catch(e){return 'NY'}}"
+    "function tick(){var d=new Date();"
+    "var a=document.getElementById('nyt'),b=document.getElementById('bjt'),c=document.getElementById('tzn');"
+    "if(a)a.textContent=fmt(d,'America/New_York');"
+    "if(b)b.textContent=fmt(d,'Asia/Shanghai');"
+    "if(c)c.textContent=tzname(d);}"
+    "tick();setInterval(tick,1000);"
+    "})();"
+    "</script>"
+)
+_CLOCK_IFRAME = (
+    '<iframe scrolling="no" frameborder="0" width="372" height="34" '
+    'style="border:0;background:transparent;overflow:hidden;vertical-align:middle;" '
+    'srcdoc="' + _CLOCK_DOC.replace('"', "&quot;") + '"></iframe>'
+)
+
 topbar_html = (
     f'<div class="term-topbar">'
     f'<div class="term-title-wrap">'
@@ -4313,8 +4535,8 @@ topbar_html = (
     f'<div class="term-sub">三层状态 · 信用压力 / 估值赔率 / 趋势资金 · 周期背景与事件条独立</div></div>'
     f'</div>'
     f'<div class="term-clocks mono">'
-    f'<div class="clock-chip"><span>{now_ny.tzname() or "NY"}</span>{now_ny.strftime("%Y-%m-%d %H:%M")}</div>'
-    f'<div class="clock-chip"><span>BJ/SG</span>{now_bj.strftime("%Y-%m-%d %H:%M")}</div>'
+    f'{_CLOCK_IFRAME}'
+    f'<div class="clock-chip"><span>RATES</span>{rate_src} · {_fmt_mmdd(dgs10_dt)}</div>'
     f'<div class="clock-chip"><span>FRED</span>{_fred_rows}D · {sync_chip}</div>'
     f'</div></div>'
 )
@@ -4494,7 +4716,8 @@ def _layer_card(key: str) -> str:
         f'<div class="layer-card" style="--layer-accent:{meta["accent"]};">'
         f'<div class="layer-name">{meta["cn"]}</div>'
         f'<div class="layer-verdict" style="color:{LEVEL_HEX[lv]};">{meta["labels"][lv]}{_jump_html}</div>'
-        f'<div class="layer-count">{cnt_txt} · {meta["q"]}</div>'
+        f'<div class="layer-count">{cnt_txt} · {meta["q"]}'
+        f'<span class="layer-asof">数据 as-of {layers.get(key, {}).get("asof", "—")}</span></div>'
         f'{_cap_html}'
         f'<div class="layer-mini"><div class="lm-bar">{_mini_bar(cnt)}</div></div>'
         f'<div class="layer-items">{"".join(rows)}</div>'
@@ -4732,10 +4955,16 @@ st.markdown(
 spx_str = f"{spx_px:,.2f}" if spx_px is not None else "N/A"
 spx_src_html = _src_label(spx_src, spx_asof) + (f'<span class="stale-badge">滞后{spx_lag}日</span>' if spx_stale else "")
 tnx_str = f"{tnx_yield:.2f}%" if tnx_yield is not None else "N/A"
-tnx_src_short = (
-    f"FRED {_fmt_mmdd(tnx_asof)}" if tnx_from_fred else _src_label(tnx_src, tnx_asof)
-) + (f'<span class="stale-badge">滞后{tnx_lag}日</span>' if tnx_stale else "")
-tnx_meta_txt = f"实际利率 {real_rate:.2f}%" if real_rate is not None else "较前交易日收盘"
+tnx_src_short = _src_label(tnx_src, tnx_asof) + (
+    f'<span class="stale-badge">滞后{tnx_lag}日</span>' if tnx_stale else "")
+if tnx_intraday is not None and tnx_yield:
+    _id_bp = (tnx_intraday - tnx_yield) * 100.0
+    tnx_meta_txt = (f"盘中 {tnx_intraday:.2f}% ({_id_bp:+.0f}bp) · "
+                    f"判定仍用收盘 {tnx_yield:.2f}%")
+elif real_rate is not None:
+    tnx_meta_txt = f"实际利率 {real_rate:.2f}%"
+else:
+    tnx_meta_txt = "较前交易日收盘"
 
 hy_str = f"{hy_bps:.0f} bps" if hy_bps is not None else "N/A"
 hy_delta_span = (
