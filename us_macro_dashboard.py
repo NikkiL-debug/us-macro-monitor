@@ -500,6 +500,34 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .rd-d20 { font-size: 0.68rem; color: #94a3b8; margin-left: 8px; }
 .rd-verdict { font-size: 0.74rem; color: #e2e8f0; line-height: 1.45; margin-top: 6px; }
 
+/* 政策路径 / 点阵图：点阵 → 2Y/10Y → 折现率 → 估值，和利率驱动分解同一条链 */
+.policy-path {
+    margin: 0 0 12px; padding: 9px 11px;
+    background: rgba(6, 9, 19, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-left: 3px solid #f59e0b;
+    border-radius: 9px;
+}
+.pp-head {
+    font-size: 0.70rem; color: #94a3b8; font-weight: 600; margin-bottom: 6px;
+    display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.pp-meta { color: #cbd5e1; }
+.pp-body { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.pp-cells { display: flex; gap: 6px; flex: 0 0 auto; }
+.pp-cell {
+    min-width: 52px; padding: 4px 6px; text-align: center;
+    background: rgba(148, 163, 184, 0.06); border-radius: 6px;
+}
+.pp-yr { font-size: 0.62rem; color: #94a3b8; }
+.pp-val { font-size: 0.88rem; font-weight: 700; color: #e2e8f0; }
+.pp-chg { font-size: 0.60rem; }
+.pp-chg.up { color: #f87171; }
+.pp-chg.down { color: #34d399; }
+.pp-chg.flat { color: #94a3b8; }
+.pp-chart { flex: 1 1 220px; min-width: 200px; }
+.pp-verdict { font-size: 0.74rem; color: #e2e8f0; line-height: 1.45; margin-top: 6px; }
+
 .trading-box {
     background: rgba(15, 23, 42, 0.78);
     border: 1px solid rgba(148, 163, 184, 0.14);
@@ -2837,6 +2865,91 @@ def classify_rate_driver(nominal_d20, real_d20, be_d20):
     }
 
 
+def sep_change_bp(cur: dict, prev: dict) -> dict:
+    """点阵逐年变化（bp）。缺值给 None，不拿 0 冒充「没变」。"""
+    out = {}
+    for _k in ("2026", "2027", "2028", "2029", "longer"):
+        _a = (cur or {}).get(_k)
+        _b = (prev or {}).get(_k)
+        out[_k] = round((_a - _b) * 100) if (_a is not None and _b is not None) else None
+    return out
+
+
+def policy_gap_bp(market_2y: float | None, fed_dot: float | None) -> int | None:
+    """市场隐含路径 − 联储点阵（bp）。>0 = 市场比联储更鹰（定价了更多加息 / 更少降息）。
+
+    用 2Y 对 2027 点阵比较，而不是对 2026：2Y 覆盖未来两年，2026 只剩几周，
+    拿 2026 点阵去比会把「期限错配」当成「预期差」（会凭空多出 60bp 的假裂口）。
+    """
+    if market_2y is None or fed_dot is None:
+        return None
+    return round((float(market_2y) - float(fed_dot)) * 100)
+
+
+def fmt_policy_range(upper: float | None, step: float = 0.25) -> str:
+    """目标区间：FRED 的 DFEDTARU 是上限，下限 = 上限 − step。"""
+    if upper is None:
+        return "N/A"
+    return f"{float(upper) - step:.2f}–{float(upper):.2f}%"
+
+
+def build_sep_svg(cur: dict, prev: dict, labels=None, w: int = 360, h: int = 86) -> str:
+    """点阵路径对比图（内联 SVG，不引 CDN）。实线=本期，虚线=上次。"""
+    labels = labels or [("2026", "26"), ("2027", "27"), ("2028", "28"), ("2029", "29"), ("longer", "长期")]
+    keys = [k for k, _ in labels]
+    c_vals = [(cur or {}).get(k) for k in keys]
+    p_vals = [(prev or {}).get(k) for k in keys]
+    allv = [v for v in (c_vals + p_vals) if v is not None]
+    if not allv:
+        return ""
+    lo, hi = min(allv), max(allv)
+    span = max(hi - lo, 0.4)  # 至少留 40bp 视野，避免两点差 10bp 被拉成垂直跳变
+    lo_eff = lo - (span - (hi - lo)) / 2
+    pad_l, pad_r, pad_t, pad_b = 12, 14, 12, 16
+    plot_w = w - pad_l - pad_r
+    plot_h = h - pad_t - pad_b
+
+    def _pt(i, v):
+        x = pad_l + (plot_w * i / max(len(keys) - 1, 1))
+        y = pad_t + plot_h * (1 - (v - lo_eff) / span)
+        return x, y
+
+    def _points(vals):
+        pts = []
+        for i, v in enumerate(vals):
+            if v is None:
+                continue
+            x, y = _pt(i, v)
+            pts.append(f"{x:.1f},{y:.1f}")
+        return " ".join(pts)
+
+    def _dots(vals, color, r):
+        out = []
+        for i, v in enumerate(vals):
+            if v is None:
+                continue
+            x, y = _pt(i, v)
+            out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="{color}"/>')
+        return "".join(out)
+
+    ticks = "".join(
+        f'<text x="{pad_l + plot_w * i / max(len(keys) - 1, 1):.1f}" y="{h - 3}" '
+        f'text-anchor="middle" font-size="8" fill="#94a3b8">{lbl}</text>'
+        for i, (_, lbl) in enumerate(labels)
+    )
+    return (
+        f'<svg class="sep-svg" viewBox="0 0 {w} {h}" width="100%" height="{h}" '
+        f'preserveAspectRatio="xMidYMid meet" role="img" aria-label="点阵路径对比">'
+        f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + plot_h}" stroke="#334155" stroke-width="1"/>'
+        f'<polyline points="{_points(p_vals)}" fill="none" stroke="#64748b" stroke-width="1.4" '
+        f'stroke-dasharray="4 3"/>'
+        f'<polyline points="{_points(c_vals)}" fill="none" stroke="#f59e0b" stroke-width="2"/>'
+        f"{_dots(p_vals, '#64748b', 2.2)}{_dots(c_vals, '#f59e0b', 2.8)}"
+        f"{ticks}"
+        f"</svg>"
+    )
+
+
 def pill_cls(level: str) -> str:
     """unknown 需要单独的灰色 pill，不能落到 pill-unknown（无此样式）。"""
     return "pill-grey" if level == "unknown" else f"pill-{level}"
@@ -4751,6 +4864,90 @@ with row1_l:
             f'</div>',
             unsafe_allow_html=True,
         )
+
+        # 政策路径（点阵图）：联储自己认为未来两年利率去哪。
+        # 与上面的「利率驱动分解」是同一根链条——点阵 → 2Y/10Y → 折现率 → 估值。
+        # 一年只发布 4 次（3/6/9/12），抓不到就沿用上次值并由 sep_updated 显示采集日。
+        _sep_cur = cfg.get("sep_path") or {}
+        if _sep_cur:
+            _sep_prev = cfg.get("sep_path_prev") or {}
+            _sep_chg = sep_change_bp(_sep_cur, _sep_prev)
+            _dot_27 = _sep_cur.get("2027")
+            _gap = policy_gap_bp(dgs2_val, _dot_27)
+            _tgt_up = cfg.get("policy_target_upper")
+            _tgt_dt = cfg.get("policy_target_asof")
+            _tgt_txt = fmt_policy_range(_tgt_up)
+            if _tgt_up is not None:
+                # 该序列是「生效值」：美东 12-10 才变 4.25，所以必须标 as-of，别让人以为漏了加息
+                _tgt_txt += f"（as-of {_fmt_mmdd(_tgt_dt)}）"
+            _sep_head = (
+                f"政策路径 · 点阵（SEP {cfg.get('sep_meeting', '—')}"
+                f" vs {cfg.get('sep_prev_meeting', '上次')}）"
+            )
+            _sep_meta = f"目标区间 {_tgt_txt}"
+            if dgs2_val is not None:
+                _sep_meta += f" · 2Y {dgs2_val:.2f}%"
+            if _dot_27 is not None:
+                _sep_meta += f" · 2027 点阵 {_dot_27:.1f}%"
+
+            _cells_html = []
+            for _k, _lbl in (("2026", "2026"), ("2027", "2027"), ("2028", "2028"),
+                             ("2029", "2029"), ("longer", "长期")):
+                _v = _sep_cur.get(_k)
+                if _v is None:
+                    continue
+                _d = _sep_chg.get(_k)
+                if _d is None:
+                    _dtxt, _dcls = "—", "flat"
+                elif _d == 0:
+                    _dtxt, _dcls = "持平", "flat"
+                else:
+                    _dtxt = f"{_d:+d}bp"
+                    _dcls = "up" if _d > 0 else "down"
+                _cells_html.append(
+                    f'<div class="pp-cell"><div class="pp-yr">{_lbl}</div>'
+                    f'<div class="pp-val mono">{_v:.1f}</div>'
+                    f'<div class="pp-chg {_dcls} mono">{_dtxt}</div></div>'
+                )
+
+            if _gap is None:
+                _gap_txt = "市场 vs 联储：2Y 或点阵缺值，无法判定"
+                _gap_cls = "flat"
+            elif abs(_gap) <= 25:
+                _gap_txt = (
+                    f"市场隐含（2Y {dgs2_val:.2f}%）与联储 2027 点阵（{_dot_27:.1f}%）"
+                    f"差 {_gap:+d}bp，<b>基本对齐</b> → 「长端还没反映联储路径」这条理由不成立，"
+                    "利率方向更多看通胀数据本身。"
+                )
+                _gap_cls = "flat"
+            elif _gap > 25:
+                _gap_txt = (
+                    f"市场比联储更鹰 <b>{_gap:+d}bp</b>（2Y {dgs2_val:.2f}% vs 2027 点阵 {_dot_27:.1f}%）"
+                    "→ 紧缩已被定价大半；只要数据不明显超预期，长端反而有回落空间。"
+                )
+                _gap_cls = "up"
+            else:
+                _gap_txt = (
+                    f"市场比联储更鸽 <b>{_gap:+d}bp</b>（2Y {dgs2_val:.2f}% vs 2027 点阵 {_dot_27:.1f}%）"
+                    "→ 若联储不改点阵，短端与长端都得向上补，估值承压。"
+                )
+                _gap_cls = "down"
+
+            _sep_svg = build_sep_svg(_sep_cur, _sep_prev)
+            st.markdown(
+                f'<div class="policy-path">'
+                f'<div class="pp-head">{_sep_head}<span class="pp-meta mono">{_sep_meta}</span></div>'
+                f'<div class="pp-body"><div class="pp-cells">{"".join(_cells_html)}</div>'
+                f'<div class="pp-chart">{_sep_svg}</div></div>'
+                f'<div class="pp-verdict {_gap_cls}">{_gap_txt}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            if _sep_cur.get("2027") is not None and (_sep_chg.get("2027") or 0) >= 25:
+                st.caption(
+                    f"⚠️ 本次 2027 中位数上修 **{_sep_chg['2027']:+d}bp**（1 年内的紧缩路径被拉长），"
+                    "对高久期成长股是结构性逆风 —— 点阵只描述「适当政策」，不是承诺，2021 年那次就完全没兑现。"
+                )
 
         default_tnx = float(min(max(round(tnx_yield, 2), 3.0), 6.5)) if tnx_yield is not None else 4.50
         default_erp = float(min(max(round(erp, 2), -0.5), 3.0)) if erp is not None else 0.50

@@ -14,7 +14,8 @@ WANT = {
     "erp_percentile", "erp_at_percentile", "grade_high_bad", "grade_low_bad", "worst_of", "pill_cls",
     "normalize_tnx", "_dates_in_text", "_match_market_by_deadline", "summarize_layer",
     "pct_nudge", "grade_real10", "classify_rate_driver", "apply_trend_cap",
-    "last_completed_session",
+    "last_completed_session", "sep_change_bp", "policy_gap_bp",
+    "fmt_policy_range", "build_sep_svg",
 }
 
 TH = {
@@ -340,9 +341,13 @@ check("比值 1.05 -> yellow", ns["grade_high_bad"](1.05, "vix_ratio"), "yellow"
 check("比值 1.12 -> red", ns["grade_high_bad"](1.12, "vix_ratio"), "red")
 
 print("\n[18] 盘中 bar 守卫（cron 延迟到盘中时不得把盘中价当收盘）")
-_ns_auto = {"pd": pd, "datetime": datetime, "date": date, "timedelta": timedelta}
+_ns_auto = {"pd": pd, "datetime": datetime, "date": date, "timedelta": timedelta, "re": re,
+            "SEP_HORIZONS": ("2026", "2027", "2028", "2029", "longer")}
 for _node in _auto_src.body:
-    if isinstance(_node, ast.FunctionDef) and _node.name in ("last_completed_session_ny", "cut_incomplete_bars"):
+    if isinstance(_node, ast.FunctionDef) and _node.name in (
+        "last_completed_session_ny", "cut_incomplete_bars", "_numeric_cells", "parse_sep_html",
+        "parse_target_upper_csv"
+    ):
         exec(compile(ast.Module(body=[_node], type_ignores=[]), "<auto>", "exec"), _ns_auto)
 _lc = _ns_auto["last_completed_session_ny"]
 check("12-09 10:21 ET（Run #8 实际落地时刻）-> 12-08", _lc(datetime(2026, 12, 9, 10, 21)), date(2026, 12, 8))
@@ -362,6 +367,64 @@ _df = pd.DataFrame({"symbol": ["A"] * 3,
 check("cutoff=12-08 -> 只剩 12-04/12-07", list(_cib(_df, date(2026, 12, 8))["close"]), [1.0, 2.0])
 check("cutoff=12-09 -> 保留当日（收盘后）", list(_cib(_df, date(2026, 12, 9))["close"]), [1.0, 2.0, 3.0])
 check("无 date 列原样返回", len(_cib(pd.DataFrame({"close": [1.0]}), date(2026, 12, 9))), 1)
+
+print("\n[19] FOMC 点阵图（SEP）：解析 / 逐年变化 / 市场 vs 联储裂口")
+_SEP_FIXTURE = """
+<table>
+<tr><th>Variable</th><td>2026</td><td>2027</td></tr>
+<tr><th class="stub">Federal funds rate</th>
+<td class="data">4.1</td><td class="data">4.6</td><td class="data">4.1</td><td class="data">3.6</td><td class="data">3.4</td>
+<td class="data">4.1</td><td class="data">4.6&ndash;4.9</td><td class="data">3.9&ndash;4.6</td><td class="data">3.4&ndash;3.9</td>
+<td class="data">3.1&ndash;3.6</td><td class="data">4.1</td><td class="data">3.6&ndash;4.9</td></tr>
+<tr><th class="stub">September projection</th>
+<td class="data">4.1</td><td class="data">4.1</td><td class="data">3.9</td><td class="data">3.6</td><td class="data">3.2</td>
+<td class="data">4.1&ndash;4.4</td><td class="data">3.6&ndash;4.4</td><td class="data">3.1&ndash;4.1</td></tr>
+</table>
+"""
+_parsed = _ns_auto["parse_sep_html"](_SEP_FIXTURE)
+check("解析本期 2027 中位数", _parsed.get("2027"), 4.6)
+check("解析本期长期", _parsed.get("longer"), 3.4)
+check("解析上次 2027", _parsed.get("prev_2027"), 4.1)
+check("区间值不被当成中位数（4.6–4.9 被过滤）", _parsed.get("2026"), 4.1)
+check("空 HTML -> None", _ns_auto["parse_sep_html"](""), None)
+check("无该行 -> None", _ns_auto["parse_sep_html"]("<table><tr><td>1</td></tr></table>"), None)
+
+_sep_cur = {"2026": 4.1, "2027": 4.6, "2028": 4.1, "2029": 3.6, "longer": 3.4}
+_sep_prev = {"2026": 4.1, "2027": 4.1, "2028": 3.9, "2029": 3.6, "longer": 3.2}
+_chg = ns["sep_change_bp"](_sep_cur, _sep_prev)
+check("2027 上修 +50bp", _chg["2027"], 50)
+check("2026 持平 -> 0（不是 None）", _chg["2026"], 0)
+check("2029 持平 -> 0", _chg["2029"], 0)
+check("缺值 -> None（不拿 0 冒充持平）", ns["sep_change_bp"]({"2026": 4.0}, {})["2027"], None)
+
+check("2Y 4.79 vs 2027 点阵 4.6 -> +19bp", ns["policy_gap_bp"](4.79, 4.6), 19)
+check("同一 2Y 对 2026 点阵会虚增到 +69bp（期限错配，故不用 2026）",
+      ns["policy_gap_bp"](4.79, 4.1), 69)
+check("缺值 -> None", ns["policy_gap_bp"](None, 4.6), None)
+
+check("目标区间 4.25 -> 4.00–4.25%", ns["fmt_policy_range"](4.25), "4.00–4.25%")
+check("目标区间 None -> N/A", ns["fmt_policy_range"](None), "N/A")
+
+_svg = ns["build_sep_svg"](_sep_cur, _sep_prev)
+check("SVG 含两条路径", _svg.count("<polyline"), 2)
+_pts = re.findall(r'<polyline points="([^"]+)"', _svg)
+_cur_pts = [tuple(float(x) for x in p.split(",")) for p in _pts[1].split()]
+check("本期 5 个点全部落图", len(_cur_pts), 5)
+check("x 单调递增", all(_cur_pts[i][0] < _cur_pts[i + 1][0] for i in range(4)), True)
+check("2027(4.6) 的 y 比 2026(4.1) 小（值越高画得越高）", _cur_pts[1][1] < _cur_pts[0][1], True)
+_prev_pts = [tuple(float(x) for x in p.split(",")) for p in _pts[0].split()]
+check("上次 5 个点全部落图", len(_prev_pts), 5)
+check("2029 两期同为 3.6 -> 两线 y 相同", abs(_cur_pts[3][1] - _prev_pts[3][1]) < 1e-6, True)
+check("2027 上修 -> 本期 y 高于上次 y", _cur_pts[1][1] < _prev_pts[1][1], True)
+check("全空 -> 空串", ns["build_sep_svg"]({}, {}), "")
+
+print("\n[20] 目标区间上限（DFEDTARU）CSV 解析")
+_pt = _ns_auto["parse_target_upper_csv"]
+_csv = "observation_date,DFEDTARU\n2026-12-08,4.00\n2026-12-09,4.00\n"
+check("取最后一行", _pt(_csv), ("2026-12-09", 4.0))
+check("跳过空值/点号", _pt("observation_date,DFEDTARU\n2026-12-09,.\n2026-12-10,4.25\n"), ("2026-12-10", 4.25))
+check("全空 -> None", _pt("observation_date,DFEDTARU\n2026-12-09,\n"), None)
+check("只有表头 -> None", _pt("observation_date,DFEDTARU\n"), None)
 
 print("\n" + "=" * 52)
 if fails:

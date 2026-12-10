@@ -33,6 +33,9 @@ FRED_SERIES = {
     "IG_OAS": "BAMLC0A0CM",
     "CCC_OAS": "BAMLH0A3HYC",
     "DGS10": "DGS10",
+    # 2Y 是「市场隐含政策路径」的温度计，主程序早就用了，这里以前漏了 → 归档里的
+    # DGS2 只被本地手动跑更新、Actions 不更新，会悄悄变旧
+    "DGS2": "DGS2",
     "T10YIE": "T10YIE",
     "DFII10": "DFII10",
     "VIXCLS": "VIXCLS",
@@ -505,6 +508,168 @@ def _trend_cap(lv_brd, lv_rsp, lv_cta, lv_aaii):
     return lv
 
 
+# ---- FOMC 点阵图（SEP）：一年只发布 4 次，抓取失败就保留上一次的值，绝不写空 ----------
+# URL 依赖会议日期（fomcprojtablYYYYMMDD.htm），所以维护一份 SEP 会议日期表；
+# 每次取「今天之前最近一个」，404（表还没发布）就跳过。
+SEP_MEETINGS = (
+    "2026-09-16",
+    "2026-12-09",
+    "2027-03-17",
+    "2027-06-09",
+    "2027-09-15",
+    "2027-11-17",
+)
+SEP_URL_TMPL = "https://www.federalreserve.gov/monetarypolicy/fomcprojtabl{}.htm"
+SEP_HORIZONS = ("2026", "2027", "2028", "2029", "longer")
+
+
+def _numeric_cells(row_html: str) -> list[float]:
+    """抽取一行里的纯数字单元格（'4.1' 收、'4.6–4.9' 和 '&nbsp;' 不收），保持列序。"""
+    vals = []
+    for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row_html, re.S):
+        txt = re.sub(r"<[^>]+>", "", cell).replace("&nbsp;", " ")
+        txt = re.sub(r"\s+", "", txt)
+        if re.fullmatch(r"\d+(\.\d+)?", txt):
+            vals.append(float(txt))
+    return vals
+
+
+def parse_sep_html(html: str) -> dict | None:
+    """从 SEP 页面解析联邦基金利率中位数（本期 + 上一次），纯函数便于离线回归。
+
+    页面 Table 1 的 Memo 行依次是：中位数(5 年) → 集中趋势(5 段区间) → 全体区间(5 段)，
+    紧随其后是一行 "September projection" 给出上次同名行的数值。
+    只取每行的前 5 个纯数字即可（区间含 '–' 或 '-'，会被过滤掉）。
+    """
+    if not html:
+        return None
+    cur = prev = None
+    for row in re.findall(r"<tr.*?</tr>", html, re.S | re.I):
+        txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", row))
+        if cur is None and "Federal funds rate" in txt:
+            nums = _numeric_cells(row)
+            if len(nums) >= len(SEP_HORIZONS):
+                cur = nums[: len(SEP_HORIZONS)]
+            continue
+        if cur is not None and prev is None and "September projection" in txt:
+            nums = _numeric_cells(row)
+            if len(nums) >= len(SEP_HORIZONS):
+                prev = nums[: len(SEP_HORIZONS)]
+                break
+    if cur is None:
+        return None
+    out = dict(zip(SEP_HORIZONS, cur))
+    if prev is not None:
+        out.update({f"prev_{k}": v for k, v in zip(SEP_HORIZONS, prev)})
+    return out
+
+
+def fetch_sep_path(now_ny: datetime | None = None) -> tuple[str, dict] | None:
+    """抓最近一次已开完的 SEP 表；任何失败都返回 None（保留旧值）。"""
+    now_ny = now_ny or _ny_now()
+    today = now_ny.date()
+    cands = [m for m in SEP_MEETINGS if datetime.strptime(m, "%Y-%m-%d").date() <= today]
+    if not cands:
+        return None
+    meeting = cands[-1]
+    url = SEP_URL_TMPL.format(meeting.replace("-", ""))
+    try:
+        r = requests.get(url, timeout=20, headers={"User-Agent": "US-Macro-Monitor-Actions"})
+        if r.status_code != 200:
+            log_msg(f"SEP {meeting}: HTTP {r.status_code}（表可能还没发布），保留旧值")
+            return None
+        parsed = parse_sep_html(r.text)
+        if not parsed:
+            log_msg(f"SEP {meeting}: 解析失败（页面结构可能变了），保留旧值")
+            return None
+        return meeting, parsed
+    except Exception as e:  # 网络/证书/超时都不该让整条流水线失败
+        log_msg(f"SEP {meeting} fetch failed: {e}")
+        return None
+
+
+def update_sep_path(write_local: bool = True) -> dict | None:
+    """把 SEP 点阵写进 macro_config.json（内容没变就不写，避免无谓提交）。"""
+    got = fetch_sep_path()
+    if not got:
+        return None
+    meeting, parsed = got
+    cur = {k: parsed[k] for k in SEP_HORIZONS if k in parsed}
+    prev = {k: parsed[f"prev_{k}"] for k in SEP_HORIZONS if f"prev_{k}" in parsed}
+    idx = SEP_MEETINGS.index(meeting)
+    prev_meeting = SEP_MEETINGS[idx - 1] if idx > 0 else None
+
+    cfg = load_config()
+    if cfg.get("sep_meeting") == meeting and cfg.get("sep_path") == cur:
+        return None
+    cfg["sep_meeting"] = meeting
+    cfg["sep_prev_meeting"] = prev_meeting
+    cfg["sep_path"] = cur
+    cfg["sep_path_prev"] = prev
+    cfg["sep_updated"] = _ny_now().strftime("%Y-%m-%d")
+    if write_local:
+        tmp_file = CONFIG_FILE.with_suffix(".json.tmp")
+        tmp_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp_file.replace(CONFIG_FILE)
+    log_msg(
+        f"SEP updated ({meeting}): "
+        + ", ".join(f"{k}={v}" for k, v in cur.items())
+        + (f" | prev={prev_meeting} " + ", ".join(f"{k}={v}" for k, v in prev.items()) if prev else "")
+    )
+    return cfg
+
+
+def parse_target_upper_csv(text: str) -> tuple[str, float] | None:
+    """解析 FRED graph CSV（observation_date,DFEDTARU），取最后一个有效行。"""
+    vals = []
+    for line in (text or "").strip().splitlines()[1:]:
+        parts = [p.strip() for p in line.strip().split(",")]
+        if len(parts) != 2 or parts[1] in ("", "."):
+            continue
+        try:
+            vals.append((parts[0], float(parts[1])))
+        except ValueError:
+            continue
+    return vals[-1] if vals else None
+
+
+def fetch_policy_target(timeout: int = 20) -> tuple[str, float] | None:
+    """联邦基金目标区间上限（DFEDTARU），返回 (as-of 日期, 值)。
+
+    单独抓、不并入 fred_macro_archive.csv：该序列按**自然日**发布（含周末与假日），
+    一旦进 FRED_SERIES 的并集，归档会从 934 行涨到 1304 行、塞满只有它一列的周末行。
+    """
+    start = (datetime.now(timezone.utc) - timedelta(days=45)).strftime("%Y-%m-%d")
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id=DFEDTARU&cosd={start}"
+    try:
+        r = requests.get(url, timeout=timeout, headers={"User-Agent": "US-Macro-Monitor-Actions"})
+        if r.status_code != 200:
+            log_msg(f"DFEDTARU: HTTP {r.status_code}，保留旧值")
+            return None
+        return parse_target_upper_csv(r.text)
+    except Exception as e:
+        log_msg(f"DFEDTARU fetch failed: {e}")
+        return None
+
+
+def update_policy_target(write_local: bool = True) -> None:
+    """把「当前目标区间上限」写进 config（变动次日生效，所以要带 as-of）。"""
+    got = fetch_policy_target()
+    if not got:
+        return
+    asof, upper = got
+    cfg = load_config()
+    if cfg.get("policy_target_upper") == upper and cfg.get("policy_target_asof") == asof:
+        return
+    cfg["policy_target_upper"] = upper
+    cfg["policy_target_asof"] = asof
+    if write_local:
+        tmp_file = CONFIG_FILE.with_suffix(".json.tmp")
+        tmp_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp_file.replace(CONFIG_FILE)
+    log_msg(f"Policy target updated: {upper:.2f} (as-of {asof})")
+
+
 def update_state_history() -> dict | None:
     """汇总当日三层与 9 项细项判定，追加写入 state_history.json（按日期去重，保留 400 条）。"""
     cfg = load_config()
@@ -678,4 +843,6 @@ def update_state_history() -> dict | None:
 if __name__ == "__main__":
     update_sp500_breadth(write_local=True)
     update_fred_archive_if_key_present()
+    update_policy_target(write_local=True)
+    update_sep_path(write_local=True)
     update_state_history()
