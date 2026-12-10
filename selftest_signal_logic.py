@@ -16,6 +16,7 @@ WANT = {
     "pct_nudge", "grade_real10", "classify_rate_driver", "apply_trend_cap",
     "last_completed_session", "sep_change_bp", "policy_gap_bp",
     "fmt_policy_range", "build_sep_svg",
+    "parse_iso_date", "_next_from_schedule",
 }
 
 TH = {
@@ -425,6 +426,25 @@ check("取最后一行", _pt(_csv), ("2026-12-09", 4.0))
 check("跳过空值/点号", _pt("observation_date,DFEDTARU\n2026-12-09,.\n2026-12-10,4.25\n"), ("2026-12-10", 4.25))
 check("全空 -> None", _pt("observation_date,DFEDTARU\n2026-12-09,\n"), None)
 check("只有表头 -> None", _pt("observation_date,DFEDTARU\n"), None)
+
+print("\n[21] 日历「下一次」：事件当天过了公布时刻就要滚到下一场")
+_SCHED = [("2026-12-09", True), ("2027-01-27", False), ("2027-03-17", True)]
+_nfs = ns["_next_from_schedule"]
+# 决议当天 09:00（盘前，还没开）-> 仍是今天这场
+_r = _nfs(_SCHED, date(2026, 12, 9), "FOMC", "t", datetime(2026, 12, 9, 9, 0), same_day_hour=15)
+check("12-09 09:00 ET -> 今天这场，0d，含 SEP", (_r["date_str"], _r["days_left"], _r["has_sep"]),
+      ("2026-12-09", 0, True))
+# 决议后 22:34（本次实际时点）-> 滚到 2027-01-27
+_r2 = _nfs(_SCHED, date(2026, 12, 9), "FOMC", "t", datetime(2026, 12, 9, 22, 34), same_day_hour=15)
+check("12-09 22:34 ET（已决议 8h）-> 滚到 2027-01-27，49d",
+      (_r2["date_str"], _r2["days_left"]), ("2027-01-27", 49))
+check("11:00 ET 仍在 15 点前 -> 不滚动", _nfs(_SCHED, date(2026, 12, 9), "FOMC", "t",
+      datetime(2026, 12, 9, 11, 0), same_day_hour=15)["date_str"], "2026-12-09")
+check("now_dt=None 时行为不变（向后兼容）", _nfs(_SCHED, date(2026, 12, 9), "FOMC", "t")["date_str"],
+      "2026-12-09")
+check("非当天不受影响", _nfs(_SCHED, date(2026, 12, 10), "FOMC", "t",
+      datetime(2026, 12, 10, 23, 0), same_day_hour=15)["date_str"], "2027-01-27")
+check("表里全过期 -> None", _nfs([("2020-01-01", False)], date(2026, 12, 9), "FOMC", "t"), None)
 
 print("\n" + "=" * 52)
 if fails:

@@ -528,6 +528,25 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .pp-chart { flex: 1 1 220px; min-width: 200px; }
 .pp-verdict { font-size: 0.74rem; color: #e2e8f0; line-height: 1.45; margin-top: 6px; }
 
+/* 政策路径卡：合并 FOMC 倒计时 + 点阵 + 2Y + 2s10s，跨两列占满雷达区宽度。
+   点阵直接定价的是短端 2Y，2s10s = 10Y − 2Y 是短端到长端的接口，所以它们是一组。 */
+.policy-strip {
+    grid-column: 1 / -1;
+    background: linear-gradient(90deg, rgba(168, 85, 247, 0.10) 0%, rgba(15, 23, 42, 0.78) 100%);
+    border: 1px solid rgba(168, 85, 247, 0.28);
+    border-left: 3px solid var(--cyc-color, #a855f7);
+    border-radius: 10px;
+    padding: 11px 14px;
+}
+.policy-strip .pp-head { margin-bottom: 7px; }
+.pp-fomc {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-size: 0.80rem; color: #e2e8f0; margin-bottom: 8px;
+}
+.pp-fomc-num { font-size: 1.15rem; font-weight: 800; line-height: 1; }
+.pp-unit { font-size: 0.62rem; font-weight: 600; color: #94a3b8; margin-left: 1px; }
+.pp-curve { font-size: 0.72rem; color: #94a3b8; margin-top: 5px; }
+
 .trading-box {
     background: rgba(15, 23, 42, 0.78);
     border: 1px solid rgba(148, 163, 184, 0.14);
@@ -1971,26 +1990,36 @@ def _next_opex(ref_date: date) -> dict:
     }
 
 
-def _next_from_schedule(schedule: list[tuple], ref_date: date, kind: str, time_note: str) -> dict | None:
+def _next_from_schedule(schedule: list[tuple], ref_date: date, kind: str, time_note: str,
+                        now_dt: datetime | None = None, same_day_hour: int = 24) -> dict | None:
     for d_str, meta in schedule:
         d = parse_iso_date(d_str)
-        if d is not None and d >= ref_date:
-            return {
-                "kind": kind,
-                "label": meta if isinstance(meta, str) else kind,
-                "date": d,
-                "date_str": d_str,
-                "days_left": (d - ref_date).days,
-                "time_note": time_note,
-                "has_sep": bool(meta) if isinstance(meta, bool) else False,
-            }
+        if d is None or d < ref_date:
+            continue
+        # 当天的事件在公布时刻之后就不再是「下一次」：FOMC 14:00 决议（+1h 记者会）、
+        # CPI/NFP 08:30 公布（+30min 缓冲）。不这样处理，会议结束后整天仍显示
+        # 「下次 FOMC · 0d 距决议」，会被误读成「还没开」。
+        if d == ref_date and now_dt is not None and now_dt.hour >= same_day_hour:
+            continue
+        return {
+            "kind": kind,
+            "label": meta if isinstance(meta, str) else kind,
+            "date": d,
+            "date_str": d_str,
+            "days_left": (d - ref_date).days,
+            "time_note": time_note,
+            "has_sep": bool(meta) if isinstance(meta, bool) else False,
+        }
     return None
 
 
-def get_upcoming_macro_events(ny_date: date) -> dict:
-    fomc = _next_from_schedule(FOMC_SCHEDULE, ny_date, "FOMC", "美东 14:00 决议")
-    cpi = _next_from_schedule(CPI_SCHEDULE, ny_date, "CPI", "美东 08:30 发布")
-    nfp = _next_from_schedule(NFP_SCHEDULE, ny_date, "非农 NFP", "美东 08:30 发布")
+def get_upcoming_macro_events(ny_date: date, now_dt: datetime | None = None) -> dict:
+    fomc = _next_from_schedule(FOMC_SCHEDULE, ny_date, "FOMC", "美东 14:00 决议",
+                               now_dt, same_day_hour=15)
+    cpi = _next_from_schedule(CPI_SCHEDULE, ny_date, "CPI", "美东 08:30 发布",
+                              now_dt, same_day_hour=9)
+    nfp = _next_from_schedule(NFP_SCHEDULE, ny_date, "非农 NFP", "美东 08:30 发布",
+                              now_dt, same_day_hour=9)
     opex = _next_opex(ny_date)
 
     # 日历耗尽断言：未来 120 天内必须能找到下一场 FOMC / CPI / 非农，否则顶部告警防静默消失
@@ -2250,7 +2279,7 @@ due_items = [MANUAL_SOURCES[k]["title"] for k in ("aaii", "eps", "cta") if fresh
 dl_date = parse_iso_date(cfg.get("shutdown_deadline", ""))
 shutdown_days_left = (dl_date - now_ny.date()).days if dl_date else None
 shutdown_expired = (shutdown_days_left is not None and shutdown_days_left < 0)
-macro_events = get_upcoming_macro_events(now_ny.date())
+macro_events = get_upcoming_macro_events(now_ny.date(), now_ny)
 next_fomc = macro_events['fomc']
 
 # =========================================================
@@ -4562,6 +4591,67 @@ else:
     _drv_pill = ""
     _drv_explain_html = ""
 
+# 4b) 政策路径 · 点阵（SEP）：联储自己认为未来两年利率去哪。
+# 点阵直接定价的是 2Y（未来两年路径的均值，期限溢价≈0），到 10Y 还要过「通胀预期」这道闸门——
+# 归档实测 2Y 单日 |Δ|≥10bp 的 73 个交易日里，10Y 100% 同向、|Δ10Y| 中位 10bp 对 |Δ2Y| 12bp。
+# 所以它和 2Y / 2s10s 是一组，挂在模块 01（10Y 解剖）旁边会把主语搞混。
+# 一年只发布 4 次（3/6/9/12），抓不到就沿用上次值并由 sep_updated 显示采集日。
+_sep_cur = cfg.get("sep_path") or {}
+_sep_prev = cfg.get("sep_path_prev") or {}
+_sep_chg = sep_change_bp(_sep_cur, _sep_prev)
+_dot_27 = _sep_cur.get("2027")
+_gap = policy_gap_bp(dgs2_val, _dot_27)
+_tgt_up = cfg.get("policy_target_upper")
+_tgt_dt = cfg.get("policy_target_asof")
+_tgt_txt = fmt_policy_range(_tgt_up)
+if _tgt_up is not None:
+    # 该序列是「生效值」：美东 12-10 才变 4.25，必须标 as-of，别让人以为漏了加息
+    _tgt_txt += f"（as-of {_fmt_mmdd(_tgt_dt)}）"
+
+_pp_cells = []
+for _k, _lbl in (("2026", "2026"), ("2027", "2027"), ("2028", "2028"),
+                 ("2029", "2029"), ("longer", "长期")):
+    _v = _sep_cur.get(_k)
+    if _v is None:
+        continue
+    _d = _sep_chg.get(_k)
+    if _d is None:
+        _dtxt, _dcls = "—", "flat"
+    elif _d == 0:
+        _dtxt, _dcls = "持平", "flat"
+    else:
+        _dtxt = f"{_d:+d}bp"
+        _dcls = "up" if _d > 0 else "down"
+    _pp_cells.append(
+        f'<div class="pp-cell"><div class="pp-yr">{_lbl}</div>'
+        f'<div class="pp-val mono">{_v:.1f}</div>'
+        f'<div class="pp-chg {_dcls} mono">{_dtxt}</div></div>'
+    )
+
+if _gap is None:
+    _gap_txt = "市场 vs 联储：2Y 或点阵缺值，无法判定"
+    _gap_cls = "flat"
+elif abs(_gap) <= 25:
+    _gap_txt = (
+        f"市场隐含（2Y {dgs2_val:.2f}%）与联储 2027 点阵（{_dot_27:.1f}%）"
+        f"差 {_gap:+d}bp，<b>基本对齐</b> → 「长端还没反映联储路径」这条理由不成立，"
+        "利率方向更多看通胀数据本身。"
+    )
+    _gap_cls = "flat"
+elif _gap > 25:
+    _gap_txt = (
+        f"市场比联储更鹰 <b>{_gap:+d}bp</b>（2Y {dgs2_val:.2f}% vs 2027 点阵 {_dot_27:.1f}%）"
+        "→ 紧缩已被定价大半；只要数据不明显超预期，长端反而有回落空间。"
+    )
+    _gap_cls = "up"
+else:
+    _gap_txt = (
+        f"市场比联储更鸽 <b>{_gap:+d}bp</b>（2Y {dgs2_val:.2f}% vs 2027 点阵 {_dot_27:.1f}%）"
+        "→ 若联储不改点阵，短端与长端都得向上补，估值承压。"
+    )
+    _gap_cls = "down"
+_sep_svg = build_sep_svg(_sep_cur, _sep_prev, w=520, h=90) if _sep_cur else ""
+
 # ---- 事件/周期：默认压成 4 个 chip（首屏省 ~150px），明细折叠 ----
 _fomc_chip_sub = f"{_fomc_date_txt}{_fomc_sep_tag}"
 if _fomc_outcomes:
@@ -4584,21 +4674,28 @@ st.markdown(
     f'<div class="ev-chip" style="--c:{_cyc_col};"><span class="ec-lbl">2s10s</span>'
     f'<span class="ec-val">{_cyc_val}</span><span class="ec-sub">{_cyc_chip_sub}</span></div>'
     f'</div>'
-    f'<details class="more-fold"><summary>展开事件与周期明细（4 张卡）</summary>'
+    f'<details class="more-fold"><summary>展开政策路径（点阵 + 2Y + 2s10s）/ 催化 / 停摆（3 张卡）</summary>'
     f'<div class="event-cycle-grid">'
-    # Card 1: FOMC + Polymarket Rate Odds
-    f'<div class="fomc-strip">'
-    f'<div class="strip-body">'
-    f'<span class="fm-tag">利率决议 · Polymarket 定价</span>'
-    f'<div class="ev-main" style="margin-top:5px;"><b>下次 FOMC</b> · {_fomc_date_txt}{_fomc_sep_tag}</div>'
+    # Card 1: 政策路径（FOMC 倒计时 + Polymarket 利率定价 + 点阵 + 2Y + 2s10s 合并成一张）
+    # 合并理由：点阵直接定价 2Y，2s10s = 10Y − 2Y 正是短端到长端的接口，三者本就是一根链条；
+    # 而 Polymarket 的「下次会议加息概率」与点阵的「市场 vs 联储裂口」是同一件事的两种度量。
+    f'<div class="policy-strip" style="--cyc-color:{_cyc_col};">'
+    f'<div class="pp-head"><span class="cy-tag">政策路径 · 点阵 + 曲线（不投票 · 定价的是短端 2Y）</span>'
+    f'<span class="pp-meta mono">SEP {cfg.get("sep_meeting", "—")} vs {cfg.get("sep_prev_meeting", "上次")}'
+    f' · 目标区间 {_tgt_txt}</span></div>'
+    f'<div class="pp-fomc">'
+    f'<span><b>下次 FOMC</b> · {_fomc_date_txt}{_fomc_sep_tag}</span>'
+    f'<span class="pp-fomc-num mono">{_fomc_days_txt}<span class="pp-unit">d</span></span>'
+    f'<span class="ev-q">距决议</span>'
     f'{_fomc_sub}'
     f'</div>'
-    f'<div class="strip-metrics">'
-    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:#d8b4fe;">{_fomc_top_prob}</div>'
-    f'<div class="ev-q">{_fomc_top_lbl}</div></div>'
-    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{_fomc_day_col};">{_fomc_days_txt}</div>'
-    f'<div class="ev-q">距决议天数</div></div>'
-    f'</div></div>'
+    f'<div class="pp-body"><div class="pp-cells">{"".join(_pp_cells)}</div>'
+    f'<div class="pp-chart">{_sep_svg}</div></div>'
+    f'<div class="pp-verdict {_gap_cls}">{_gap_txt}</div>'
+    f'<div class="pp-curve"><b style="color:{_cyc_col};">2s10s {curve_state["stage"]}</b>{_drv_pill}'
+    f' · <span class="mono">2Y {_dgs2_txt} / 10Y {_fmt(dgs10_fred, "%", 2)}</span> · {_cyc_sub}</div>'
+    f'{_drv_explain_html}'
+    f'</div>'
 
     # Card 2: CPI / NFP / OPEX Next Catalyst
     f'<div class="cat-strip">'
@@ -4626,20 +4723,6 @@ st.markdown(
     f'<div class="ev-q">距截止天数</div></div>'
     f'</div></div>'
 
-    # Card 4: 2s10s Yield Curve + 2Y + Regime Driver
-    f'<div class="cycle-strip" style="--cyc-color:{_cyc_col};">'
-    f'<div class="strip-body">'
-    f'<span class="cy-tag">宏观周期背景 · 2s10s 状态机（不投票）</span>'
-    f'<div class="ev-main" style="margin-top:5px;"><b>2s10s 收益率曲线</b> · <b style="color:{_cyc_col};">{curve_state["stage"]}</b>{_drv_pill}</div>'
-    f'{_drv_explain_html}'
-    f'<div class="ev-q" style="margin-top:2px;">{_cyc_sub}</div>'
-    f'</div>'
-    f'<div class="strip-metrics">'
-    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:#7dd3fc;">{_dgs2_txt}</div>'
-    f'<div class="ev-q">2Y 美债 · {_fmt_mmdd(dgs2_dt)}</div></div>'
-    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{_cyc_col};">{_cyc_val}</div>'
-    f'<div class="ev-q">T10Y2Y · {_fmt_mmdd(curve_dt)}</div></div>'
-    f'</div></div>'
     f'</div>'
     f'</details>',
     unsafe_allow_html=True,
@@ -4865,89 +4948,21 @@ with row1_l:
             unsafe_allow_html=True,
         )
 
-        # 政策路径（点阵图）：联储自己认为未来两年利率去哪。
-        # 与上面的「利率驱动分解」是同一根链条——点阵 → 2Y/10Y → 折现率 → 估值。
-        # 一年只发布 4 次（3/6/9/12），抓不到就沿用上次值并由 sep_updated 显示采集日。
-        _sep_cur = cfg.get("sep_path") or {}
+        # 点阵已迁到首屏「政策路径 · 点阵 + 曲线」卡：点阵直接定价 2Y，不属于 10Y 的解剖，
+        # 挂在利率驱动分解旁边会把主语搞混。这里只留一行引用，保持本模块主语 = 10Y / 折现率。
         if _sep_cur:
-            _sep_prev = cfg.get("sep_path_prev") or {}
-            _sep_chg = sep_change_bp(_sep_cur, _sep_prev)
-            _dot_27 = _sep_cur.get("2027")
-            _gap = policy_gap_bp(dgs2_val, _dot_27)
-            _tgt_up = cfg.get("policy_target_upper")
-            _tgt_dt = cfg.get("policy_target_asof")
-            _tgt_txt = fmt_policy_range(_tgt_up)
-            if _tgt_up is not None:
-                # 该序列是「生效值」：美东 12-10 才变 4.25，所以必须标 as-of，别让人以为漏了加息
-                _tgt_txt += f"（as-of {_fmt_mmdd(_tgt_dt)}）"
-            _sep_head = (
-                f"政策路径 · 点阵（SEP {cfg.get('sep_meeting', '—')}"
-                f" vs {cfg.get('sep_prev_meeting', '上次')}）"
-            )
-            _sep_meta = f"目标区间 {_tgt_txt}"
-            if dgs2_val is not None:
-                _sep_meta += f" · 2Y {dgs2_val:.2f}%"
+            _ref_bits = []
             if _dot_27 is not None:
-                _sep_meta += f" · 2027 点阵 {_dot_27:.1f}%"
-
-            _cells_html = []
-            for _k, _lbl in (("2026", "2026"), ("2027", "2027"), ("2028", "2028"),
-                             ("2029", "2029"), ("longer", "长期")):
-                _v = _sep_cur.get(_k)
-                if _v is None:
-                    continue
-                _d = _sep_chg.get(_k)
-                if _d is None:
-                    _dtxt, _dcls = "—", "flat"
-                elif _d == 0:
-                    _dtxt, _dcls = "持平", "flat"
-                else:
-                    _dtxt = f"{_d:+d}bp"
-                    _dcls = "up" if _d > 0 else "down"
-                _cells_html.append(
-                    f'<div class="pp-cell"><div class="pp-yr">{_lbl}</div>'
-                    f'<div class="pp-val mono">{_v:.1f}</div>'
-                    f'<div class="pp-chg {_dcls} mono">{_dtxt}</div></div>'
-                )
-
-            if _gap is None:
-                _gap_txt = "市场 vs 联储：2Y 或点阵缺值，无法判定"
-                _gap_cls = "flat"
-            elif abs(_gap) <= 25:
-                _gap_txt = (
-                    f"市场隐含（2Y {dgs2_val:.2f}%）与联储 2027 点阵（{_dot_27:.1f}%）"
-                    f"差 {_gap:+d}bp，<b>基本对齐</b> → 「长端还没反映联储路径」这条理由不成立，"
-                    "利率方向更多看通胀数据本身。"
-                )
-                _gap_cls = "flat"
-            elif _gap > 25:
-                _gap_txt = (
-                    f"市场比联储更鹰 <b>{_gap:+d}bp</b>（2Y {dgs2_val:.2f}% vs 2027 点阵 {_dot_27:.1f}%）"
-                    "→ 紧缩已被定价大半；只要数据不明显超预期，长端反而有回落空间。"
-                )
-                _gap_cls = "up"
-            else:
-                _gap_txt = (
-                    f"市场比联储更鸽 <b>{_gap:+d}bp</b>（2Y {dgs2_val:.2f}% vs 2027 点阵 {_dot_27:.1f}%）"
-                    "→ 若联储不改点阵，短端与长端都得向上补，估值承压。"
-                )
-                _gap_cls = "down"
-
-            _sep_svg = build_sep_svg(_sep_cur, _sep_prev)
-            st.markdown(
-                f'<div class="policy-path">'
-                f'<div class="pp-head">{_sep_head}<span class="pp-meta mono">{_sep_meta}</span></div>'
-                f'<div class="pp-body"><div class="pp-cells">{"".join(_cells_html)}</div>'
-                f'<div class="pp-chart">{_sep_svg}</div></div>'
-                f'<div class="pp-verdict {_gap_cls}">{_gap_txt}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
+                _ref_bits.append(f"2027 点阵 {_dot_27:.1f}%")
+            if dgs2_val is not None:
+                _ref_bits.append(f"2Y {dgs2_val:.2f}%")
+            if _gap is not None:
+                _ref_bits.append(f"市场−联储 {_gap:+d}bp")
+            st.caption(
+                "↗ **政策路径**：" + " · ".join(_ref_bits)
+                + " —— 点阵定价的是 **2Y**（未来两年路径均值），到 10Y 还要过「通胀预期」这道闸门"
+                "（见上方「利率驱动分解」）。完整点阵表与逐年变化在首屏「政策路径 · 点阵 + 曲线」卡。"
             )
-            if _sep_cur.get("2027") is not None and (_sep_chg.get("2027") or 0) >= 25:
-                st.caption(
-                    f"⚠️ 本次 2027 中位数上修 **{_sep_chg['2027']:+d}bp**（1 年内的紧缩路径被拉长），"
-                    "对高久期成长股是结构性逆风 —— 点阵只描述「适当政策」，不是承诺，2021 年那次就完全没兑现。"
-                )
 
         default_tnx = float(min(max(round(tnx_yield, 2), 3.0), 6.5)) if tnx_yield is not None else 4.50
         default_erp = float(min(max(round(erp, 2), -0.5), 3.0)) if erp is not None else 0.50
