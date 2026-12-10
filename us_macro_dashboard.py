@@ -4103,7 +4103,7 @@ layers = {
     "valuation": {
         "items": items_valuation,
         **summarize_layer(items_valuation),
-        "asof": _asof_range(dgs10_dt, spx_asof, cfg.get("eps_updated")),
+        "asof": _asof_range(dgs10_dt, spx_asof),
     },
     "trend": {
         "items": items_trend,
@@ -4489,12 +4489,12 @@ _fred_rows = len(fred_df) if not fred_df.empty else 0
 # 时区走 Intl，美东自动处理 EDT/EST 切换，不用手算 UTC−4/−5。
 # 注意：iframe 只负责「现在几点」，不参与任何数据判定——数据时效另有 as-of 标注。
 _CLOCK_DOC = (
-    "<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;"
+    "<style>html,body{margin:0;padding:0;background:#0b1220;overflow:hidden;"
     "font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;}"
-    ".wrap{display:flex;gap:10px;align-items:center}"
-    ".chip{background:rgba(6,9,19,.65);border:1px solid rgba(148,163,184,.14);"
-    "border-radius:8px;padding:5px 10px;font-size:12px;color:#cbd5e1;white-space:nowrap}"
-    ".chip b{color:#64748b;font-weight:600;margin-right:5px;font-size:11px}"
+    ".wrap{display:flex;gap:8px;align-items:center;height:30px}"
+    ".chip{background:#0d1322;border:1px solid rgba(148,163,184,0.22);"
+    "border-radius:7px;padding:4px 9px;font-size:11.5px;color:#cbd5e1;white-space:nowrap}"
+    ".chip b{color:#64748b;font-weight:600;margin-right:4px;font-size:10.5px}"
     "</style>"
     "<div class='wrap'>"
     "<div class='chip'><b id='tzn'>NY</b><span id='nyt'>--:--:--</span></div>"
@@ -4522,8 +4522,9 @@ _CLOCK_DOC = (
     "</script>"
 )
 _CLOCK_IFRAME = (
-    '<iframe scrolling="no" frameborder="0" width="372" height="34" '
-    'style="border:0;background:transparent;overflow:hidden;vertical-align:middle;" '
+    '<iframe scrolling="no" frameborder="0" width="356" height="30" '
+    'style="border:0;background:#0b1220;overflow:hidden;vertical-align:middle;'
+    'border-radius:8px;" '
     'srcdoc="' + _CLOCK_DOC.replace('"', "&quot;") + '"></iframe>'
 )
 
