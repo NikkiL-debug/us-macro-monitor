@@ -3,6 +3,8 @@
 import ast
 import io
 import re
+
+import pandas as pd
 from datetime import date, datetime, timedelta
 
 SRC = "us_macro_dashboard.py"
@@ -336,6 +338,30 @@ check("比值 1.009（12-08 实际值）-> green（旧阈值会误报黄）",
 check("比值 0.977（12-07 实际值）-> green", ns["grade_high_bad"](0.977, "vix_ratio"), "green")
 check("比值 1.05 -> yellow", ns["grade_high_bad"](1.05, "vix_ratio"), "yellow")
 check("比值 1.12 -> red", ns["grade_high_bad"](1.12, "vix_ratio"), "red")
+
+print("\n[18] 盘中 bar 守卫（cron 延迟到盘中时不得把盘中价当收盘）")
+_ns_auto = {"pd": pd, "datetime": datetime, "date": date, "timedelta": timedelta}
+for _node in _auto_src.body:
+    if isinstance(_node, ast.FunctionDef) and _node.name in ("last_completed_session_ny", "cut_incomplete_bars"):
+        exec(compile(ast.Module(body=[_node], type_ignores=[]), "<auto>", "exec"), _ns_auto)
+_lc = _ns_auto["last_completed_session_ny"]
+check("12-09 10:21 ET（Run #8 实际落地时刻）-> 12-08", _lc(datetime(2026, 12, 9, 10, 21)), date(2026, 12, 8))
+check("12-09 16:05（收盘 5 分钟，bar 未写完）-> 12-08", _lc(datetime(2026, 12, 9, 16, 5)), date(2026, 12, 8))
+check("12-09 16:15（缓冲边界）-> 12-09", _lc(datetime(2026, 12, 9, 16, 15)), date(2026, 12, 9))
+check("12-09 17:30（正常盘后 cron）-> 12-09", _lc(datetime(2026, 12, 9, 17, 30)), date(2026, 12, 9))
+check("周六 11:00 -> 上周五", _lc(datetime(2026, 12, 5, 11, 0)), date(2026, 12, 4))
+for _t in (datetime(2026, 12, 7, 9, 0), datetime(2026, 12, 7, 15, 59),
+           datetime(2026, 12, 7, 16, 0), datetime(2026, 12, 6, 10, 0)):
+    check(f"settle=0 时与主程序一致 {_t:%m-%d %H:%M}",
+          _lc(_t, 0), ns["last_completed_session"](_t))
+
+_cib = _ns_auto["cut_incomplete_bars"]
+_df = pd.DataFrame({"symbol": ["A"] * 3,
+                    "date": pd.to_datetime(["2026-12-04", "2026-12-07", "2026-12-09"]),
+                    "close": [1.0, 2.0, 3.0]})
+check("cutoff=12-08 -> 只剩 12-04/12-07", list(_cib(_df, date(2026, 12, 8))["close"]), [1.0, 2.0])
+check("cutoff=12-09 -> 保留当日（收盘后）", list(_cib(_df, date(2026, 12, 9))["close"]), [1.0, 2.0, 3.0])
+check("无 date 列原样返回", len(_cib(pd.DataFrame({"close": [1.0]}), date(2026, 12, 9))), 1)
 
 print("\n" + "=" * 52)
 if fails:

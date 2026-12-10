@@ -5,7 +5,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -170,6 +170,43 @@ def _fetch_chunk_history(chunk: list[str], proxies: dict | None) -> pd.DataFrame
     return pd.DataFrame()
 
 
+def _ny_now() -> datetime:
+    """美东当前时间。优先 zoneinfo；极少数环境缺 tzdata 时退回 UTC-5。"""
+    now_utc = datetime.now(timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+
+        return now_utc.astimezone(ZoneInfo("America/New_York"))
+    except Exception:
+        return now_utc - timedelta(hours=5)
+
+
+def last_completed_session_ny(now_ny: datetime, settle_min: int = 15) -> date:
+    """美东最近一个「已收盘且有成交数据」的交易日。
+
+    与主程序 `last_completed_session` 同口径，额外留 settle_min 分钟缓冲：
+    16:00 收盘后行情源要几分钟才写完当日 bar，16:15 前仍视为未完成。
+
+    存在的理由：GitHub schedule 经常延迟（实测 2h51m、5h16m），一个本该在盘前跑的
+    cron 会落到盘中；此时行情源已经把「当日未完成 bar」返回，直接取 iloc[-1] 会把
+    盘中价当收盘价，并把 breadth_as_of 记成当天（2026-12-09 实际踩到）。
+    """
+    ref = now_ny.date()
+    minutes = now_ny.hour * 60 + now_ny.minute
+    if ref.weekday() < 5 and minutes < 16 * 60 + int(settle_min):
+        ref = ref - timedelta(days=1)
+    while ref.weekday() >= 5:
+        ref = ref - timedelta(days=1)
+    return ref
+
+
+def cut_incomplete_bars(df, cutoff):
+    """丢掉 date 晚于 cutoff 的行（即当日未完成的 bar）；无 date 列原样返回。"""
+    if df is None or "date" not in getattr(df, "columns", []):
+        return df
+    return df[df["date"].dt.normalize() <= pd.Timestamp(cutoff)]
+
+
 def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> dict:
     cfg = load_config()
     proxies = get_proxies(cfg)
@@ -182,7 +219,17 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
     # 记录「最后一根日线」的日期：这才是数据的 as-of 日，
     # 不能拿「计算当天」冒充（美国假日跑任务时数值不变但时间戳会变新）。
     latest_bar_date = None
-    log_msg(f"Computing S&P 500 breadth for {len(tickers)} tickers ({len(chunks)} batches)...")
+
+    # 盘中 bar 守卫：只保留「已完成交易日」的日线。cron 延迟到盘中时，
+    # 行情源会把当日未完成 bar 一并返回，取 iloc[-1] 就等于把盘中价当收盘价。
+    _now_ny = _ny_now()
+    _cutoff_d = last_completed_session_ny(_now_ny)
+    cutoff = pd.Timestamp(_cutoff_d)
+    dropped_bars = 0
+    log_msg(
+        f"Computing S&P 500 breadth for {len(tickers)} tickers ({len(chunks)} batches); "
+        f"NY now={_now_ny:%Y-%m-%d %H:%M}, cutoff={_cutoff_d} (drop in-progress bars)"
+    )
 
     for idx, chunk in enumerate(chunks, start=1):
         if progress_callback:
@@ -203,6 +250,10 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
             grp = grp.dropna(subset=["close"])
             if "date" in grp.columns:
                 grp = grp.sort_values("date")
+                _before = len(grp)
+                grp = cut_incomplete_bars(grp, cutoff)
+                if len(grp) < _before:
+                    dropped_bars += 1
             closes = grp["close"].astype(float)
             n = len(closes)
             if n < 50:
@@ -242,8 +293,11 @@ def update_sp500_breadth(progress_callback=None, write_local: bool = True) -> di
     now_bj = datetime.now(timezone.utc) + timedelta(hours=8)
     today_str = now_bj.strftime("%Y-%m-%d")
     ts_str = now_bj.strftime("%Y-%m-%d %H:%M")
-    # 数据 as-of：优先用最后一根日线的日期，取不到才退回计算日
-    as_of_str = latest_bar_date.strftime("%Y-%m-%d") if latest_bar_date is not None else today_str
+    # 数据 as-of：优先用最后一根日线的日期；取不到时退回「最近已收盘交易日」，
+    # 而不是计算当天（否则盘中落地的 run 会把 as-of 记成当天）。
+    as_of_str = latest_bar_date.strftime("%Y-%m-%d") if latest_bar_date is not None else _cutoff_d.strftime("%Y-%m-%d")
+    if dropped_bars:
+        log_msg(f"Guard: dropped in-progress bars for {dropped_bars} symbols (as-of {as_of_str})")
     missing_n = max(0, len(tickers) - valid_50)
     missing_label = f"缺 {missing_n} 只" if missing_n else "全覆盖"
 
@@ -502,6 +556,8 @@ def update_state_history() -> dict | None:
             h = h.reset_index()
             if "date" in h.columns:
                 h["date"] = pd.to_datetime(h["date"], utc=True, errors="coerce").dt.tz_localize(None)
+                # 同一道盘中守卫：快照代表「已收盘的一场」，不能拿盘中价当收盘
+                h = cut_incomplete_bars(h, last_completed_session_ny(_ny_now()))
             rsp_sub = h[h["symbol"] == "RSP"].dropna(subset=["close"]).sort_values("date").set_index("date")["close"]
             spy_sub = h[h["symbol"] == "SPY"].dropna(subset=["close"]).sort_values("date").set_index("date")["close"]
             ratio = (rsp_sub / spy_sub).dropna()
@@ -575,7 +631,13 @@ def update_state_history() -> dict | None:
     else:
         lv_aaii = "green"
 
-    snap_date = str(cfg.get("breadth_as_of") or (datetime.now(timezone.utc) - timedelta(hours=5)).strftime("%Y-%m-%d"))
+    # 快照日期 = 广度的 as-of；再夹一道上限，保证永远不会记到「还没收盘的今天」
+    # （config 可能是别的 run 写的、也可能被盘中 run 污染过，不能盲信）
+    _cap = last_completed_session_ny(_ny_now()).strftime("%Y-%m-%d")
+    snap_date = str(cfg.get("breadth_as_of") or _cap)
+    if snap_date > _cap:
+        log_msg(f"Guard: breadth_as_of {snap_date} 晚于最近已收盘交易日 {_cap}，按 {_cap} 记录")
+        snap_date = _cap
     entry = {
         "date": snap_date,
         "stress": _worst(lv_hy, lv_ccc, lv_vix),
