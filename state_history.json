@@ -56,7 +56,7 @@
     "valuation": "red",
     "trend": "red",
     "items": {
-      "hy": "yellow",
+      "hy": "red",
       "ccc": "red",
       "vix": "green",
       "erp_pct": "yellow",
