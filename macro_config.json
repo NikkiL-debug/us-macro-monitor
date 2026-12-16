@@ -13,11 +13,12 @@
   "breadth_sample_size": "503/503",
   "breadth_missing": "全覆盖",
   "poly_slug": "",
+  "fomc_poly_slug": "",
   "shutdown_deadline": "2026-12-11",
-  "aaii_bullish": 42.7,
+  "aaii_bullish": 41.5,
   "aaii_neutral": 22.6,
-  "aaii_bearish": 34.7,
-  "aaii_updated": "2026-12-03",
+  "aaii_bearish": 35.8,
+  "aaii_updated": "2026-12-16",
   "cta_exposure_pct": 15.0,
   "cta_neutral_lvl": 7517.0,
   "cta_sell_lvl": 7141.0,
@@ -41,5 +42,6 @@
   },
   "sep_updated": "2026-12-10",
   "policy_target_upper": 4.0,
-  "policy_target_asof": "2026-12-09"
+  "policy_target_asof": "2026-12-09",
+  "aaii_prev_spread": 8.0
 }
