@@ -446,6 +446,9 @@ _TH = {
     "s5fi":       {"warn": 55.0,   "crit": 40.0},
     "s5th":       {"warn": 55.0,   "crit": 40.0},
     "rsp_spy":    {"warn": -1.0,   "crit": -2.0},
+    # MOVE：与主程序 grade_move 同口径（1 年窗口分位 + Δ20d，不写死绝对点位）
+    "move_pct":   {"warn": 85.0,   "crit": 95.0},
+    "move_d20":   {"warn": 20.0,   "crit": 35.0},
     "aaii":       {"warn": 20.0,   "crit": 30.0, "low": -25.0},
 }
 _ERP_ANCHORS = [
@@ -494,6 +497,13 @@ def _grade_real10(pct_rank, d20_bp):
     if pct_rank is None and d20_bp is None:
         return "unknown"
     return _worst(_grade_hi(pct_rank, "real10"), _grade_hi(d20_bp, "real10_d20"))
+
+
+def _grade_move(pct_rank, d20):
+    """与主程序 grade_move 同口径：1 年窗口分位与 Δ20d 取更差档。"""
+    if pct_rank is None and d20 is None:
+        return "unknown"
+    return _worst(_grade_hi(pct_rank, "move_pct"), _grade_hi(d20, "move_d20"))
 
 
 def _trend_cap(lv_brd, lv_rsp, lv_cta, lv_aaii):
@@ -711,12 +721,15 @@ def update_state_history() -> dict | None:
     rsp_spy_dev = None
     spx_px = float(spx_s.iloc[-1]) if spx_s is not None else None
     vix_ratio_src = "fred"
+    # MOVE：1 年日线窗口的分位 + Δ20d（与主程序 grade_move 同口径；窗口必须同为 1 年）
+    move_pct_rank = None
+    move_d20 = None
     try:
         tq_kw = {"timeout": 15}
         if proxies:
             tq_kw["proxies"] = proxies
-        tq = Ticker(["RSP", "SPY", "^GSPC", "^VIX", "^VIX3M"], **tq_kw)
-        h = tq.history(period="3mo", interval="1d")
+        tq = Ticker(["RSP", "SPY", "^GSPC", "^VIX", "^VIX3M", "^MOVE"], **tq_kw)
+        h = tq.history(period="1y", interval="1d")
         if isinstance(h, pd.DataFrame) and not h.empty:
             h = h.reset_index()
             if "date" in h.columns:
@@ -741,8 +754,14 @@ def update_state_history() -> dict | None:
                 if _v3m > 0 and _vixq > 0:
                     vix_ratio = round(_vixq / _v3m, 3)
                     vix_ratio_src = "quote"
+            move_sub = h[h["symbol"] == "^MOVE"].dropna(subset=["close"]).sort_values("date").set_index("date")["close"]
+            if len(move_sub) >= 120:
+                _mv_last = float(move_sub.iloc[-1])
+                move_pct_rank = round(float((move_sub <= _mv_last).mean() * 100.0), 1)
+                if len(move_sub) >= 21:
+                    move_d20 = round(_mv_last - float(move_sub.iloc[-21]), 1)
     except Exception as e:
-        log_msg(f"RSP/SPY/SPX/VIX fetch for state_history warning: {e}")
+        log_msg(f"RSP/SPY/SPX/VIX/MOVE fetch for state_history warning: {e}")
 
     tnx_val = float(dgs10_s.iloc[-1]) if dgs10_s is not None else None
     fwd_eps = float(cfg.get("forward_eps") or 0)
@@ -773,6 +792,7 @@ def update_state_history() -> dict | None:
     lv_hy = _nudge(_worst(_grade_hi(hy_bps, "hy_oas"), _grade_hi(hy_d20, "hy_d20")), hy_pct)
     lv_ccc = _nudge(_grade_hi(ccc_bps, "ccc_oas"), ccc_pct)
     lv_vix = _grade_hi(vix_ratio, "vix_ratio")
+    lv_move = _grade_move(move_pct_rank, move_d20)
     lv_erp_pct = _grade_lo(erp_p, "erp_pct")
     lv_real10 = _grade_real10(real10_pct, real10_d20)
     lv_brd = _worst(_grade_lo(s5fi, "s5fi"), _grade_lo(s5th, "s5th"))
@@ -805,13 +825,14 @@ def update_state_history() -> dict | None:
         snap_date = _cap
     entry = {
         "date": snap_date,
-        "stress": _worst(lv_hy, lv_ccc, lv_vix),
+        "stress": _worst(lv_hy, lv_ccc, lv_vix, lv_move),
         "valuation": _worst(lv_erp_pct, lv_real10),
         "trend": _trend_cap(lv_brd, lv_rsp, lv_cta, lv_aaii),
         "items": {
             "hy": lv_hy,
             "ccc": lv_ccc,
             "vix": lv_vix,
+            "move": lv_move,
             "erp_pct": lv_erp_pct,
             "real10": lv_real10,
             "breadth": lv_brd,

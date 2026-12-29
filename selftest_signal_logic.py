@@ -12,8 +12,8 @@ tree = ast.parse(io.open(SRC, encoding="utf-8").read())
 
 WANT = {
     "erp_percentile", "erp_at_percentile", "grade_high_bad", "grade_low_bad", "worst_of", "pill_cls",
-    "normalize_tnx", "_dates_in_text", "_match_market_by_deadline", "summarize_layer",
-    "pct_nudge", "grade_real10", "classify_rate_driver", "apply_trend_cap",
+    "normalize_tnx", "summarize_layer", "_series_ma_stats",
+    "pct_nudge", "grade_real10", "grade_move", "classify_rate_driver", "apply_trend_cap",
     "last_completed_session", "sep_change_bp", "policy_gap_bp",
     "fmt_policy_range", "build_sep_svg",
     "parse_iso_date", "_next_from_schedule", "_asof_range",
@@ -32,22 +32,19 @@ TH = {
     "s5th": {"warn": 55.0, "crit": 40.0, "unit": "%"},
     "rsp_spy": {"warn": -1.0, "crit": -2.0, "unit": "%"},
     "aaii": {"warn": 20.0, "crit": 30.0, "unit": "pp", "low": -25.0},
-    "shutdown": {"warn": 25.0, "crit": 50.0, "unit": "%"},
+    "move_pct": {"warn": 85.0, "crit": 95.0, "unit": "分位"},
+    "move_d20": {"warn": 20.0, "crit": 35.0, "unit": ""},
 }
 LEVEL_RANK = {"green": 2, "yellow": 1, "red": 0}
 ERP_PCT_ANCHORS = [
     (0.0, 5.0), (0.5, 12.0), (1.0, 22.0), (1.5, 35.0), (2.0, 50.0),
     (2.5, 62.0), (3.0, 74.0), (3.5, 85.0), (4.0, 92.0),
 ]
-_MONTH_LOOKUP = {
-    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-}
 
 ns = {
-    "re": re, "date": date, "datetime": datetime, "timedelta": timedelta,
+    "re": re, "date": date, "datetime": datetime, "timedelta": timedelta, "pd": pd,
     "TH": TH, "LEVEL_RANK": LEVEL_RANK,
-    "ERP_PCT_ANCHORS": ERP_PCT_ANCHORS, "_MONTH_LOOKUP": _MONTH_LOOKUP,
+    "ERP_PCT_ANCHORS": ERP_PCT_ANCHORS,
     "PCT_HIGH_TAG": 85.0,
 }
 got = set()
@@ -109,39 +106,6 @@ check("Yahoo 报 1.95, DGS10=1.96", ns["normalize_tnx"](1.95, 1.96), 1.95)
 check("Yahoo 报 20.0(真实2.00%),DGS10=2.01", ns["normalize_tnx"](20.0, 2.01), 2.0)
 check("无 DGS10 参考 -> 启发式", ns["normalize_tnx"](50.8, None), 5.08)
 check("None -> None", ns["normalize_tnx"](None, 5.0), None)
-
-print("\n[6] 合约标题日期抽取")
-check("December 12, 2026", ns["_dates_in_text"]("Shutdown before December 12, 2026", 2026),
-      [date(2026, 12, 12)])
-check("Dec 12 (无年份)", ns["_dates_in_text"]("by Dec 12", 2026), [date(2026, 12, 12)])
-check("ISO 2026-12-31", ns["_dates_in_text"]("2026-12-31", 2026), [date(2026, 12, 31)])
-check("月份+年份不应误判", ns["_dates_in_text"]("in March 2027", 2026), [])
-check("无日期", ns["_dates_in_text"]("Will there be a shutdown", 2026), [])
-
-print("\n[7] 停摆子市场匹配：不能再用 max() 取最远截止日")
-mkts = [
-    {"question": "Shutdown by December 31, 2026", "yes_prob": 36.0},
-    {"question": "Shutdown by December 12, 2026", "yes_prob": 29.0},
-    {"question": "Shutdown by November 30, 2026", "yes_prob": 4.0},
-]
-m, d, ok = ns["_match_market_by_deadline"](mkts, date(2026, 12, 11))
-check("选中的是 12/12 合约", m["question"] if m else None, "Shutdown by December 12, 2026")
-check("匹配概率 29 而非 36", m["yes_prob"] if m else None, 29.0)
-check("匹配日期", d, date(2026, 12, 12))
-check("匹配可信", ok, True)
-
-m2, d2, ok2 = ns["_match_market_by_deadline"](
-    [{"question": "Will there be a shutdown", "yes_prob": 50.0},
-     {"question": "Another market", "yes_prob": 20.0}], date(2026, 12, 11))
-check("解析不出日期 + 多市场 -> 置灰", (m2, ok2), (None, False))
-
-m3, _, ok3 = ns["_match_market_by_deadline"](
-    [{"question": "Will there be a shutdown", "yes_prob": 50.0}], date(2026, 12, 11))
-check("解析不出日期但只有一个市场 -> 采用", (m3["yes_prob"] if m3 else None, ok3), (50.0, True))
-
-m4, _, ok4 = ns["_match_market_by_deadline"](
-    [{"question": "Shutdown by June 30, 2027", "yes_prob": 90.0}], date(2026, 12, 11))
-check("差距 >45 天 -> 置灰", ok4, False)
 
 print("\n[8] 当前配置下的三层判定（回归上一版 94 分陷阱）")
 eps, spx, tnx = 419.64, 7405.98, 5.08
@@ -268,7 +232,7 @@ check("auto 脚本存在 _TH", _auto_th is not None, True)
 
 _ans = {"_TH": _auto_th, "_LEVEL_RANK": LEVEL_RANK}
 for _node in _auto_src.body:
-    if isinstance(_node, ast.FunctionDef) and _node.name in ("_grade_hi", "_worst", "_grade_real10", "_trend_cap"):
+    if isinstance(_node, ast.FunctionDef) and _node.name in ("_grade_hi", "_worst", "_grade_real10", "_grade_move", "_trend_cap"):
         exec(compile(ast.Module(body=[_node], type_ignores=[]), "<auto>", "exec"), _ans)
 
 check("auto 脚本不再投票给旧的 erp_buffer 语义（real10 已就位）",
@@ -282,7 +246,8 @@ def _wc(key):
 
 
 for _k in ("real10_d20", "rsp_spy", "hy_oas", "hy_d20", "ccc_oas", "vix_ratio",
-           "erp_pct", "erp_buffer", "s5fi", "s5th", "aaii"):
+           "erp_pct", "erp_buffer", "s5fi", "s5th", "aaii",
+           "move_pct", "move_d20"):
     _a, _m = _wc(_k)
     check(f"{_k} warn/crit 与主程序一致", _a, _m)
 check("aaii 极冷线一致", _ans["_TH"].get("aaii", {}).get("low"), TH["aaii"].get("low"))
@@ -290,6 +255,11 @@ check("aaii 极冷线一致", _ans["_TH"].get("aaii", {}).get("low"), TH["aaii"]
 for _pct, _d20 in ((None, None), (85.0, 10.0), (96.0, 10.0), (50.0, 26.0), (None, 45.0)):
     check(f"auto _grade_real10({_pct},{_d20}) 与主程序一致",
           _ans["_grade_real10"](_pct, _d20), ns["grade_real10"](_pct, _d20))
+
+for _pct, _d20 in ((None, None), (50.0, 0.0), (84.9, 0.0), (85.0, 0.0), (95.0, 0.0),
+                   (50.0, 19.9), (50.0, 20.0), (50.0, 35.0), (None, 40.0), (96.0, None)):
+    check(f"auto _grade_move({_pct},{_d20}) 与主程序一致",
+          _ans["_grade_move"](_pct, _d20), ns["grade_move"](_pct, _d20))
 
 for _b, _r, _c, _a in (
     ("green", "red", "green", "green"),
@@ -455,6 +425,38 @@ check("同日重复去重", _ar("2026-12-09", "2026-12-09"), "12-09")
 check("None/空串被忽略", _ar("2026-12-09", None, ""), "12-09")
 check("全空 -> —", _ar(None, ""), "—")
 check("datetime 对象也能吃", _ar(datetime(2026, 12, 7), "2026-12-09"), "12-07 ~ 12-09")
+
+print("\n[23] MOVE 美债波动率：近 1 年分位 + Δ20d 双条件（不再写死 115/130）")
+_gm = ns["grade_move"]
+check("全空 -> unknown", _gm(None, None), "unknown")
+check("分位 96 -> red", _gm(96.0, 0.0), "red")
+check("分位 95.0 边界 -> red", _gm(95.0, 0.0), "red")
+check("分位 94.9 -> yellow", _gm(94.9, 0.0), "yellow")
+check("分位 85.0 边界 -> yellow", _gm(85.0, 0.0), "yellow")
+check("分位 84.9 -> green", _gm(84.9, 0.0), "green")
+check("分位 50 但 Δ20d +36 -> red（脉冲兜底）", _gm(50.0, 36.0), "red")
+check("分位 50 但 Δ20d +20 -> yellow", _gm(50.0, 20.0), "yellow")
+check("分位 50 且 Δ20d +5 -> green", _gm(50.0, 5.0), "green")
+check("分位缺失但 Δ20d +40 -> red", _gm(None, 40.0), "red")
+check("分位 90、Δ20d 缺失 -> yellow", _gm(90.0, None), "yellow")
+
+print("\n[24] MOVE / 资金面阈值口径")
+check("move_pct 阈值", (TH["move_pct"]["warn"], TH["move_pct"]["crit"]), (85.0, 95.0))
+check("move_d20 阈值", (TH["move_d20"]["warn"], TH["move_d20"]["crit"]), (20.0, 35.0))
+check("grade_high_bad 走 move_pct：94.9 -> yellow", ns["grade_high_bad"](94.9, "move_pct"), "yellow")
+check("grade_high_bad 走 move_pct：96 -> red", ns["grade_high_bad"](96.0, "move_pct"), "red")
+
+print("\n[25] _series_ma_stats：短序列 / 恒定序列 / 传入实时价")
+_ma = ns["_series_ma_stats"]
+check("None -> 五个 None", _ma(None), (None, None, None, None, None))
+_s10 = pd.Series([float(i) for i in range(1, 11)])
+_c, _d20, _d50, _d200, _d20p = _ma(_s10)
+check("仅 10 个点：只有 cur，均线/Δ 全为 None", (_c, _d20, _d50, _d200, _d20p), (10.0, None, None, None, None))
+_s250 = pd.Series([100.0] * 250)
+_r = _ma(_s250)
+check("恒定序列除零保护", (_r[1], _r[2], _r[3], _r[4]), (0.0, 0.0, 0.0, 0.0))
+_r2 = _ma(_s250, 110.0)
+check("传实时价 110：dev20 = +10%", (_r2[0], _r2[1]), (110.0, 10.0))
 
 print("\n" + "=" * 52)
 if fails:

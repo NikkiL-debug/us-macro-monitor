@@ -47,7 +47,15 @@ FRED_SERIES = {
     "SP500": "SP500",           # S&P 500 官方收盘价（云端行情终极兜底）
     "T10Y2Y": "T10Y2Y",         # 10Y−2Y 期限利差（宏观周期领先量，%）
     "VIX3M": "VXVCLS",          # 3M VIX（期限结构分母）
+    "SOFR": "SOFR",             # 有担保隔夜融资利率（美元资金面，%）
+    "IORB": "IORB",             # 准备金余额利率（美联储政策利率地板，%）；⚠️ 按自然日发布（含周末），合并后见 _CALENDAR_ONLY_COLS 过滤
+    "DTWEXBGS": "DTWEXBGS",     # 广义贸易加权美元指数（DXY 云端兜底）
+    "DEXCHUS": "DEXCHUS",       # 美元兑人民币参考汇率（CNH 云端兜底）
 }
+
+# 按自然日发布（含周末）的序列：并集合并会让归档凭空多出 ~370 条「只有它自己」的周末行
+# （DFEDTARU 踩过一次，IORB 是第二次）。合并后把「除这些列之外整行皆空」的日期剔掉。
+_CALENDAR_ONLY_COLS = {"IORB"}
 
 DEFAULT_CONFIG = {
     "proxy_enabled": False,
@@ -63,9 +71,7 @@ DEFAULT_CONFIG = {
     "breadth_as_of": "2026-12-03",
     "breadth_sample_size": "基准初始化",
     "breadth_missing": "—",
-    "poly_slug": "",
     "fomc_poly_slug": "",
-    "shutdown_deadline": "2026-12-11",
     "aaii_bullish": 42.7,
     "aaii_neutral": 22.6,
     "aaii_bearish": 34.7,
@@ -477,6 +483,27 @@ section[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"],
 .pill-red { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
 
 .mini-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-bottom: 12px; }
+.mini-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+@media (max-width: 1180px) { .mini-grid-4 { grid-template-columns: repeat(2, 1fr); } }
+.stTabs [data-baseweb="tab-list"] {
+    gap: 6px;
+    background: rgba(6, 9, 19, 0.45);
+    padding: 4px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.stTabs [data-baseweb="tab"] {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 6px;
+    color: #94a3b8 !important;
+    font-size: 0.76rem;
+    font-weight: 600;
+}
+.stTabs [aria-selected="true"] {
+    background: rgba(59, 130, 246, 0.22) !important;
+    color: #f8fafc !important;
+}
 .mini-box {
     background: rgba(6, 9, 19, 0.55);
     border: 1px solid rgba(148, 163, 184, 0.12);
@@ -1398,11 +1425,11 @@ def make_session(proxies: dict | None) -> requests.Session:
 
 
 def _fetch_yahoo_v8_chart_single(session: requests.Session, sym: str) -> tuple[dict | None, pd.DataFrame | None]:
-    """直连 Yahoo v8 Chart 接口（免 crumb 校验，一次拉取实时价 + 6 个月日线，云端极稳）"""
+    """直连 Yahoo v8 Chart 接口（免 crumb 校验，一次拉取实时价 + 1 年日线以支持 200MA，云端极稳）"""
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         url = f"https://{host}/v8/finance/chart/{sym}"
         try:
-            r = session.get(url, params={"range": "6mo", "interval": "1d"}, timeout=6)
+            r = session.get(url, params={"range": "1y", "interval": "1d"}, timeout=6)
             if r.status_code == 429:
                 # 429 限流时两台域名共享配额，直接跳出省一半空等时间
                 break
@@ -1474,12 +1501,15 @@ def _fetch_yahoo_v8_chart_single(session: requests.Session, sym: str) -> tuple[d
 
 
 def _fetch_stooq_single(session: requests.Session, sym: str) -> tuple[dict | None, pd.DataFrame | None]:
-    """Stooq 官方免费日线 CSV 兜底（不封云端 IP，支持 ^GSPC / RSP / SPY / DBMF）"""
+    """Stooq 官方免费日线 CSV 兜底（不封云端 IP，支持美股指数、ETF、黄金与港股代理）"""
     stooq_map = {
         "^GSPC": "^spx",
         "RSP": "rsp.us",
         "SPY": "spy.us",
         "DBMF": "dbmf.us",
+        "GLD": "gld.us",
+        "KWEB": "kweb.us",
+        "^HSI": "^hsi",
     }
     stooq_sym = stooq_map.get(sym)
     if not stooq_sym:
@@ -1495,7 +1525,7 @@ def _fetch_stooq_single(session: requests.Session, sym: str) -> tuple[dict | Non
         df["date"] = pd.to_datetime(df["Date"], errors="coerce")
         df["close"] = pd.to_numeric(df["Close"], errors="coerce")
         df = df[["date", "close"]].dropna().sort_values("date")
-        cutoff = datetime.now() - timedelta(days=190)
+        cutoff = datetime.now() - timedelta(days=370)
         df = df[df["date"] >= cutoff].reset_index(drop=True)
         if df.empty:
             return None, None
@@ -1511,8 +1541,11 @@ def _fetch_stooq_single(session: requests.Session, sym: str) -> tuple[dict | Non
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
     """三层行情引擎：Yahoo v8 Chart (免crumb) -> yahooquery -> Stooq CSV"""
-    # ^VIX3M 用于 VIX 期限结构（VIX/VIX3M）；若 Yahoo 缺该符号会回退到 FRED VIX3M
-    symbols = ["^GSPC", "^TNX", "RSP", "SPY", "DBMF", "^VIX", "^VIX3M"]
+    # ^VIX3M 用于 VIX 期限结构；^MOVE 为美债波动率；DX-Y.NYB/GLD/CNH=X/KWEB/^HSI/HKD=X 为看汇做商（黄金与港股）
+    symbols = [
+        "^GSPC", "^TNX", "RSP", "SPY", "DBMF", "^VIX", "^VIX3M",
+        "^MOVE", "DX-Y.NYB", "GLD", "CNH=X", "KWEB", "^HSI", "HKD=X",
+    ]
     proxies = get_proxies(proxy_enabled, proxy_url)
     session = make_session(proxies)
     quotes = {}
@@ -1547,14 +1580,20 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
                         _yq_asof = None
                         _rmt = info.get("regularMarketTime")
                         if _rmt:
-                            _yq_asof = str(_rmt)[:10]
+                            # 旧写法 str(_rmt)[:10] 会把 unix 时间戳前 10 位当日期（"1765..."），必须走 fromtimestamp
+                            try:
+                                _yq_asof = datetime.fromtimestamp(
+                                    int(_rmt), tz=timezone.utc
+                                ).astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+                            except Exception:
+                                _yq_asof = None
                         quotes[sym] = {
                             "price": px,
                             "change_pct": float(chg_pct) * 100 if chg_pct is not None else 0.0,
                             "source": "yahooquery",
                             "as_of": _yq_asof,
                         }
-            hist = tq.history(period="6mo", interval="1d")
+            hist = tq.history(period="1y", interval="1d")
             if isinstance(hist, pd.DataFrame) and not hist.empty:
                 hist = hist.reset_index()
                 if "date" in hist.columns:
@@ -1588,8 +1627,11 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
         if h is not None and not h.empty and sym not in history_map:
             history_map[sym] = h
 
-    # 仅记录仍未拿到的非 FRED 兜底标的
-    final_missing = [s for s in symbols if s not in quotes and s not in ("^GSPC", "^TNX", "^VIX")]
+    # 仅记录仍未拿到的非 FRED 兜底标的（HKD=X 仅作可选弱方提醒，缺失不报告警）
+    final_missing = [
+        s for s in symbols
+        if s not in quotes and s not in ("^GSPC", "^TNX", "^VIX", "DX-Y.NYB", "CNH=X", "HKD=X")
+    ]
     if final_missing:
         errors.append(f"部分 ETF 行情暂缺（{', '.join(final_missing)}），稍后刷新重试。")
 
@@ -1662,7 +1704,7 @@ def fetch_fred_and_archive(api_key: str, proxy_enabled: bool, proxy_url: str) ->
             errors.append(f"FRED {series_id} 失败: {last_err}")
 
     if series_frames:
-        new_df = pd.concat(series_frames, axis=1)
+        new_df = pd.concat(series_frames, axis=1, sort=False)
         new_df.index = pd.to_datetime(new_df.index)
         new_df = new_df.sort_index()
     else:
@@ -1682,238 +1724,17 @@ def fetch_fred_and_archive(api_key: str, proxy_enabled: bool, proxy_url: str) ->
         merged = new_df
 
     if not merged.empty:
+        # 剔除「除自然日序列（IORB）外整行皆空」的日期：不剔的话周末行会一直留在 CSV 里
+        _cal_cols = [c for c in merged.columns if c in _CALENDAR_ONLY_COLS]
+        _other_cols = [c for c in merged.columns if c not in _CALENDAR_ONLY_COLS]
+        if _cal_cols and _other_cols:
+            merged = merged.loc[merged[_other_cols].notna().any(axis=1)]
         try:
             merged.to_csv(FRED_ARCHIVE_CSV)
         except Exception:
             pass
 
     return {"df": merged, "errors": errors}
-
-
-_MONTH_LOOKUP = {
-    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-}
-
-
-def _dates_in_text(text: str, year_hint: int) -> list[date]:
-    """从合约标题里抽截止日期。抽不出就返回空列表（宁可不判，也不要猜）。"""
-    if not text:
-        return []
-    t = str(text)
-    found: list[date] = []
-    for y, m, d in re.findall(r"(20\d{2})-(\d{1,2})-(\d{1,2})", t):
-        try:
-            found.append(date(int(y), int(m), int(d)))
-        except Exception:
-            pass
-    for mon, dd, yy in re.findall(r"([A-Za-z]{3,9})\.?\s+(\d{1,2})(?!\d)(?:\s*,?\s*(20\d{2}))?", t):
-        mth = _MONTH_LOOKUP.get(mon.lower()[:3])
-        if not mth:
-            continue
-        try:
-            found.append(date(int(yy) if yy else year_hint, mth, int(dd)))
-        except Exception:
-            continue
-    return sorted(set(found))
-
-
-def _match_market_by_deadline(markets: list[dict], deadline_date: date | None):
-    """
-    在同一事件下的多个子市场里，挑与 shutdown_deadline 最接近的那一个。
-
-    原实现用 max(yes_prob)：概率随窗口放宽单调上升，max 必然取到最远截止日，
-    等于拿「年底前停摆」冒充「本周五停摆」。这里改为按日期就近匹配；
-    若无法可信匹配则返回 None（上层记 unknown），绝不猜。
-    """
-    if not markets:
-        return None, None, False
-
-    if deadline_date is None:
-        if len(markets) == 1:
-            return markets[0], None, True
-        return None, None, False
-
-    scored = []
-    for m in markets:
-        ds = _dates_in_text(m.get("question", ""), deadline_date.year)
-        if not ds:
-            continue
-        best = min(ds, key=lambda d: abs((d - deadline_date).days))
-        scored.append((abs((best - deadline_date).days), best, m))
-
-    if not scored:
-        if len(markets) == 1:
-            return markets[0], None, True
-        return None, None, False
-
-    scored.sort(key=lambda x: x[0])
-    gap, matched_date, market = scored[0]
-    # 差距过大说明合约标题与设定截止日不是同一回事
-    if gap > 45:
-        return None, matched_date, False
-    return market, matched_date, True
-
-
-@st.cache_data(ttl=180, show_spinner=False)
-def fetch_polymarket_shutdown(
-    slug: str, proxy_enabled: bool, proxy_url: str, deadline: str = ""
-) -> dict:
-    proxies = get_proxies(proxy_enabled, proxy_url)
-    session = make_session(proxies)
-    events_url = "https://gamma-api.polymarket.com/events"
-    search_url = "https://gamma-api.polymarket.com/public-search"
-
-    def _clean_slug(raw: str) -> str:
-        s = raw.strip()
-        if "/event/" in s:
-            s = s.split("/event/", 1)[1]
-        s = s.split("?", 1)[0].split("#", 1)[0].strip("/")
-        return s
-
-    def _is_shutdown_event(ev: dict) -> bool:
-        blob = f"{ev.get('title', '')} {ev.get('slug', '')}".lower()
-        return "shutdown" in blob
-
-    def _event_vol(ev: dict) -> float:
-        for k in ("volume24hr", "volume", "liquidity"):
-            v = ev.get(k)
-            if v is not None:
-                try:
-                    return float(v)
-                except Exception:
-                    pass
-        return 0.0
-
-    def _extract_yes_prob(m: dict) -> float | None:
-        outcomes = m.get("outcomes", [])
-        prices = m.get("outcomePrices", [])
-        if isinstance(outcomes, str):
-            try:
-                outcomes = json.loads(outcomes)
-            except Exception:
-                outcomes = []
-        if isinstance(prices, str):
-            try:
-                prices = json.loads(prices)
-            except Exception:
-                prices = []
-        if prices:
-            try:
-                yes_idx = 0
-                for idx, o in enumerate(outcomes):
-                    if str(o).strip().lower() == "yes":
-                        yes_idx = idx
-                        break
-                if yes_idx < len(prices):
-                    return float(prices[yes_idx]) * 100.0
-            except Exception:
-                pass
-        bid, ask = m.get("bestBid"), m.get("bestAsk")
-        if bid is not None and ask is not None:
-            try:
-                return ((float(bid) + float(ask)) / 2.0) * 100.0
-            except Exception:
-                pass
-        return None
-
-    try:
-        events = []
-        last_err = None
-        clean_slug = _clean_slug(slug)
-
-        if clean_slug:
-            r = session.get(events_url, params={"slug": clean_slug}, timeout=5)
-            r.raise_for_status()
-            data = r.json()
-            events = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
-        else:
-            try:
-                r = session.get(search_url, params={"q": "government shutdown"}, timeout=5)
-                r.raise_for_status()
-                s_data = r.json()
-                raw_evs = s_data.get("events", []) if isinstance(s_data, dict) else []
-                events = [
-                    ev for ev in raw_evs
-                    if isinstance(ev, dict)
-                    and not ev.get("closed", False)
-                    and ev.get("active", True)
-                    and _is_shutdown_event(ev)
-                ]
-            except Exception as e:
-                last_err = str(e)
-
-            if not events:
-                for params in (
-                    {"active": "true", "closed": "false", "order": "volume24hr", "ascending": "false", "limit": 100},
-                    {"active": "true", "closed": "false", "limit": 100},
-                ):
-                    try:
-                        r = session.get(events_url, params=params, timeout=5)
-                        r.raise_for_status()
-                        all_events = r.json()
-                        if isinstance(all_events, list):
-                            events = [
-                                ev for ev in all_events
-                                if isinstance(ev, dict) and _is_shutdown_event(ev)
-                            ]
-                            last_err = None
-                            break
-                    except Exception as e:
-                        last_err = str(e)
-
-        events = sorted(events, key=_event_vol, reverse=True)
-
-        parsed = []
-        for ev in events[:5]:
-            raw_markets = ev.get("markets", []) or []
-            open_markets = [m for m in raw_markets if not m.get("closed", False)]
-            target_markets = open_markets if open_markets else raw_markets
-
-            ev_markets = []
-            for m in target_markets:
-                yes_prob = _extract_yes_prob(m)
-                if yes_prob is not None:
-                    ev_markets.append(
-                        {
-                            "question": m.get("groupItemTitle") or m.get("question") or ev.get("title"),
-                            "yes_prob": yes_prob,
-                            "volume": float(m.get("volumeNum") or m.get("volume") or 0),
-                        }
-                    )
-            if ev_markets:
-                parsed.append(
-                    {
-                        "title": ev.get("title"),
-                        "slug": ev.get("slug"),
-                        "volume": _event_vol(ev),
-                        "markets": ev_markets,
-                    }
-                )
-
-        if not parsed and last_err:
-            return {"events": [], "matched": None, "error": f"Polymarket API 请求失败: {last_err}"}
-
-        # 按截止日就近匹配子市场（替代原来的 max(yes_prob)）
-        matched = None
-        match_ok = False
-        match_date = None
-        if parsed:
-            dl = parse_iso_date(deadline) if deadline else None
-            market, match_date, match_ok = _match_market_by_deadline(parsed[0]["markets"], dl)
-            if market is not None:
-                matched = {
-                    "question": market.get("question"),
-                    "yes_prob": market.get("yes_prob"),
-                    "volume": market.get("volume", 0.0),
-                    "matched_date": match_date.strftime("%Y-%m-%d") if match_date else None,
-                    "deadline": dl.strftime("%Y-%m-%d") if dl else None,
-                    "ok": match_ok,
-                }
-
-        return {"events": parsed, "matched": matched, "error": None}
-    except Exception as e:
-        return {"events": [], "matched": None, "error": f"Polymarket API 请求失败: {e}"}
 
 
 # ---- 4.5 宏观事件日历（FOMC / CPI / 非农 / OPEX）与 Polymarket FOMC 利率概率 ----
@@ -2282,9 +2103,6 @@ proxy_url = str(cfg.get("proxy_url", ""))
 freshness = get_manual_freshness(cfg, now_bj)
 due_items = [MANUAL_SOURCES[k]["title"] for k in ("aaii", "eps", "cta") if freshness[k]["is_due"]]
 
-dl_date = parse_iso_date(cfg.get("shutdown_deadline", ""))
-shutdown_days_left = (dl_date - now_ny.date()).days if dl_date else None
-shutdown_expired = (shutdown_days_left is not None and shutdown_days_left < 0)
 macro_events = get_upcoming_macro_events(now_ny.date(), now_ny)
 next_fomc = macro_events['fomc']
 
@@ -2381,9 +2199,6 @@ else:
             )
         else:
             st.success("✅ 3 组周度手动数据均为最新")
-
-        if shutdown_expired:
-            st.warning(f"⚠️ 停摆截止日 `{cfg['shutdown_deadline']}` 已过，请在下方更新。")
 
         st.markdown("#### 📅 周度手动校准（3 组）")
         st.caption("保存后自动提交至 GitHub，所有访客刷新即同步。")
@@ -2570,30 +2385,24 @@ else:
                 except Exception as exc:
                     st.error(f"广度自算失败：{exc}")
 
-        with st.expander("🏛️ 事件合约设置（停摆 / FOMC）", expanded=shutdown_expired):
+        with st.expander("🏛️ FOMC 利率合约设置（Polymarket）", expanded=False):
             st.markdown(
                 '<div class="src-links">'
-                '<a href="https://polymarket.com/predictions/us-government-shutdown" target="_blank">🔗 停摆合约</a>'
-                ' &nbsp;|&nbsp; '
                 '<a href="https://polymarket.com/predictions/fed-interest-rates" target="_blank">🔗 FOMC 利率合约</a>'
                 '</div>',
                 unsafe_allow_html=True,
             )
             with st.form("form_poly"):
-                in_slug = st.text_input("停摆 Event Slug（留空自动匹配）", value=cfg["poly_slug"])
-                in_dl = st.text_input("拨款截止日 (YYYY-MM-DD)", value=cfg["shutdown_deadline"])
                 in_fomc_slug = st.text_input(
                     "FOMC 利率 Event Slug（留空自动匹配当月会议）",
                     value=cfg.get("fomc_poly_slug", ""),
                 )
-                if st.form_submit_button("☁️ 保存事件合约设置", width="stretch"):
+                if st.form_submit_button("☁️ 保存 FOMC 合约设置", width="stretch"):
                     ok, msg = save_config_updates(
                         {
-                            "poly_slug": in_slug.strip(),
-                            "shutdown_deadline": in_dl.strip(),
                             "fomc_poly_slug": in_fomc_slug.strip(),
                         },
-                        commit_msg=f"Update event contract settings ({today_bj_str})",
+                        commit_msg=f"Update FOMC contract settings ({today_bj_str})",
                     )
                     if ok:
                         st.cache_data.clear()
@@ -2625,6 +2434,16 @@ TH = {
     # 比值 >=1.00 占 6.4%，但穿越 1.00 共 38 次（约每 24 个交易日一次）——0.98↔1.01
     # 这种摆动没有交易含义，却会把整层灯色翻来翻去。>=1.03 占 4.0%，仍保留真正倒挂的预警。
     "vix_ratio":   {"warn": 1.03,  "crit": 1.10,  "unit": "x"},
+    # MOVE（美债期权隐含波动率）：不再写死绝对点位。理由见 grade_move 的 docstring——
+    # 和 real10 一样，固定水平阈值会在 regime 上移后长期钉在黄灯。改为「1 年窗口分位 + Δ20d」双条件；
+    # 绝对点位 115/130 只留在 TIP 文案里作直觉参考（move_ref），不参与投票。
+    "move_pct":    {"warn": 85.0,  "crit": 95.0,  "unit": "分位"},
+    "move_d20":    {"warn": 20.0,  "crit": 35.0,  "unit": ""},
+    "move_ref":    {"warn": 115.0, "crit": 130.0, "unit": ""},
+    # SOFR−IORB（美元资金面）：warn 从 0.0 抬到 +3.0 —— SOFR 正常比 IORB 低 5~10bp，
+    # 「翻正就黄」太粘；且必须用 5 日中位而非单日（季末 3/31、6/30、9/30、12/31 会有
+    # GSE/货基窗口效应跳 +10~30bp，单日读数一年固定假红四次）。
+    "sofr_iorb":   {"warn": 3.0,   "crit": 5.0,   "unit": "bps"},
     "curve_2s10s": {"warn": 0.25,  "crit": 0.00,  "unit": "%"},
     # 估值与赔率层
     "erp_pct":     {"warn": 35.0,  "crit": 20.0,  "unit": "分位"},
@@ -2648,8 +2467,6 @@ TH = {
     #   故重标为 -1.0 / -2.0（≈p17.6 / p5.1），并在层判定处加「需广度或 CTA 共证」规则。
     "rsp_spy":     {"warn": -1.0,  "crit": -2.0,  "unit": "%"},
     "aaii":        {"warn": 20.0,  "crit": 30.0,  "unit": "pp", "low": -25.0},
-    # 事件条（不参与层次判定）
-    "shutdown":    {"warn": 25.0,  "crit": 50.0,  "unit": "%"},
 }
 
 # 缓冲表统一分档常量（消除 _tone 处散落的硬编码数字）
@@ -2659,10 +2476,10 @@ BUF_BANDS = {
     "hy_oas":      (100.0, 40.0),
     "ccc_oas":     (300.0, 100.0),
     "hy_d20":      (30.0,  10.0),
+    "move_pct":    (10.0,  4.0),   # 分位点：>=85 宽、>=91 紧、>=95 触线（与 crit=95 对齐）
     "s5fi":        (20.0,  8.0),
     "cta_down":    (3.0,   1.0),   # SPX 高于减仓位的安全跌幅空间 (%)
     "cta_up":      (3.0,   0.0),   # SPX 距上方反转位的距离 (%)
-    "shutdown":    (20.0,  8.0),
 }
 
 # 手动周更数据宽限天数（兼顾感恩节等休刊周；超过此天数自动置灰退出投票）
@@ -2694,6 +2511,13 @@ _TIP: dict[str, dict[str, str]] = {
             "正常 &lt;1.0（远期波动率更高）；倒挂 &gt;1.0 表示机构正急买短期保护。<br>"
             f"<span class='tb-k'>倒挂＝短线暴跌概率抬升；转黄阈值为 {TH['vix_ratio']['warn']:.2f}x、"
             f"转红 {TH['vix_ratio']['crit']:.2f}x（留了死区，避免 0.98↔1.01 的摆动反复翻灯）</span>"
+        ),
+        "美债波动率 (MOVE)": (
+            "<b>ICE BofA 美债期权隐含波动率（债市 VIX）</b><br>"
+            "衡量国债市场流动性与做市商压力；高利率环境下，跨资产去杠杆常先从债市引爆。<br>"
+            f"<span class='tb-k'>判档走「近 1 年分位 + Δ20d」：分位 ≥{TH['move_pct']['warn']:.0f} 或 Δ20d ≥{TH['move_d20']['warn']:.0f} 转黄；"
+            f"分位 ≥{TH['move_pct']['crit']:.0f} 或 Δ20d ≥{TH['move_d20']['crit']:.0f} 转红（不写死绝对点位，避免 regime 上移后长期钉黄）<br>"
+            f"直觉参考：绝对点位 ≥{TH['move_ref']['warn']:.0f} / ≥{TH['move_ref']['crit']:.0f} 约相当于过去两轮紧张区</span>"
         ),
     },
     "valuation": {
@@ -2831,6 +2655,19 @@ def grade_real10(pct_rank, d20_bp):
     if pct_rank is None and d20_bp is None:
         return "unknown"
     return worst_of(grade_high_bad(pct_rank, "real10"), grade_high_bad(d20_bp, "real10_d20"))
+
+
+def grade_move(pct_rank, d20):
+    """MOVE（美债波动率）：「近 1 年分位 + Δ20d」双条件，与 real10 同一套逻辑。
+
+    为什么不再写死 115/130：MOVE 的中枢随 regime 漂移（2017 年 ~60，2022–25 年 ~100–120），
+    固定绝对阈值会在「新常态」里长期钉在黄灯——和当初拒绝把 real10 写死 2.2%/2.5% 是同一个道理。
+    分位用抓到的 1 年日线窗口自校准；Δ20d 抓「还没到极端但冲得很快」的脉冲。
+    绝对点位只作展示参考（TH.move_ref），不参与判定。
+    """
+    if pct_rank is None and d20 is None:
+        return "unknown"
+    return worst_of(grade_high_bad(pct_rank, "move_pct"), grade_high_bad(d20, "move_d20"))
 
 
 def classify_rate_driver(nominal_d20, real_d20, be_d20):
@@ -3077,19 +2914,12 @@ with st.spinner("正在并行连接 Yahoo Finance、FRED 信用数据库与 Poly
     _run_poly = _now_ts >= _breaker_until("poly")
 
     _futs = {}
-    with ThreadPoolExecutor(max_workers=4) as _ex:
+    with ThreadPoolExecutor(max_workers=3) as _ex:
         if _run_yahoo:
             _futs["yahoo"] = _ex.submit(fetch_yahoo_market_data, proxy_enabled, proxy_url)
         if _run_fred:
             _futs["fred"] = _ex.submit(fetch_fred_and_archive, fred_key, proxy_enabled, proxy_url)
         if _run_poly:
-            _futs["poly"] = _ex.submit(
-                fetch_polymarket_shutdown,
-                cfg["poly_slug"],
-                proxy_enabled,
-                proxy_url,
-                cfg.get("shutdown_deadline", ""),
-            )
             _futs["fomc"] = _ex.submit(
                 fetch_polymarket_fomc,
                 cfg.get("fomc_poly_slug", ""),
@@ -3140,37 +2970,24 @@ with st.spinner("正在并行连接 Yahoo Finance、FRED 信用数据库与 Poly
                 st.session_state["_last_fred"] = fred_res
                 st.session_state["_fred_ok_ts"] = time.time()
 
-        # --- Polymarket 结果（停摆 + FOMC 共享 300s 熔断，避免不通时反复卡顿）---
+        # --- Polymarket FOMC 结果（300s 熔断，避免不通时反复卡顿）---
         if not _run_poly:
             _rem = max(0, int(_breaker_until("poly") - time.time()))
-            _last_p = st.session_state.get("_last_poly") or {"events": [], "matched": None, "error": None}
             _last_f = st.session_state.get("_last_fomc_poly") or {"event": None, "outcomes": [], "error": None}
-            poly_res = {
-                "events": _last_p.get("events", []),
-                "matched": _last_p.get("matched"),
-                "error": f"Polymarket 熔断中（约 {_rem} 秒后重试）；当前显示 {_secs_since(st.session_state.get('_poly_ok_ts'))} 的数据",
-            }
             fomc_poly_res = {
                 "event": _last_f.get("event"),
                 "outcomes": _last_f.get("outcomes", []),
-                "error": None,
+                "error": f"Polymarket 熔断中（约 {_rem} 秒后重试）；当前显示 {_secs_since(st.session_state.get('_poly_ok_ts'))} 的数据",
             }
         else:
-            poly_res = _futs["poly"].result()
             fomc_poly_res = _futs["fomc"].result()
-            _poly_failed = bool(poly_res.get("error") and fomc_poly_res.get("error"))
-            if _poly_failed:
-                fetch_polymarket_shutdown.clear()
+            if fomc_poly_res.get("error"):
                 fetch_polymarket_fomc.clear()
                 _breaker_trip("poly", BREAKER_POLY_COOLDOWN)
-                _last_p = st.session_state.get("_last_poly")
                 _last_f = st.session_state.get("_last_fomc_poly")
-                if _last_p:
-                    poly_res = {**_last_p, "error": f"Polymarket 暂不可达，已熔断 {BREAKER_POLY_COOLDOWN} 秒"}
                 if _last_f:
-                    fomc_poly_res = {**_last_f, "error": None}
-            elif poly_res.get("events") or fomc_poly_res.get("outcomes"):
-                st.session_state["_last_poly"] = poly_res
+                    fomc_poly_res = {**_last_f, "error": f"Polymarket 暂不可达，已熔断 {BREAKER_POLY_COOLDOWN} 秒"}
+            elif fomc_poly_res.get("outcomes"):
                 st.session_state["_last_fomc_poly"] = fomc_poly_res
                 st.session_state["_poly_ok_ts"] = time.time()
 
@@ -3528,6 +3345,15 @@ if _hy is not None:
             hy_z = round((float(hy_series_bps.iloc[-1]) - mu) / sd, 2)
     hy_pct_rank = round(float((hy_series_bps <= hy_series_bps.iloc[-1]).mean() * 100.0), 1)
 
+ig_bps = ig_oas * 100.0 if ig_oas is not None else None
+ig_d5 = _fred_delta_n("IG_OAS", 5, 100.0)
+ig_d20 = _fred_delta_n("IG_OAS", 20, 100.0)
+ig_pct_rank = None
+_ig = _fred_series("IG_OAS")
+if _ig is not None:
+    _ig_bps = _ig * 100.0
+    ig_pct_rank = round(float((_ig_bps <= _ig_bps.iloc[-1]).mean() * 100.0), 1)
+
 ccc_d5 = _fred_delta_n("CCC_OAS", 5, 100.0)
 ccc_d20 = _fred_delta_n("CCC_OAS", 20, 100.0)
 ccc_pct_rank = None
@@ -3535,6 +3361,140 @@ _ccc = _fred_series("CCC_OAS")
 if _ccc is not None:
     _ccc_bps = _ccc * 100.0
     ccc_pct_rank = round(float((_ccc_bps <= _ccc_bps.iloc[-1]).mean() * 100.0), 1)
+
+# ---- P0 新增：美债波动率 (^MOVE) ----
+_q_move = quotes.get("^MOVE") or {}
+move_px = _q_move.get("price")
+move_chg = _q_move.get("change_pct", 0.0)
+move_src = _q_move.get("source") if move_px is not None else None
+move_asof = _q_move.get("as_of") if move_px is not None else None
+move_d5 = None
+move_d20 = None
+move_pct_rank = None
+if "^MOVE" in hist_map and not hist_map["^MOVE"].empty:
+    _mv_s = hist_map["^MOVE"].set_index("date")["close"].dropna()
+    # 分位用「1 年日线窗口」自校准：当前值（优先实时报价）在近 1 年里的相对位置
+    _mv_last = float(move_px) if move_px is not None else (float(_mv_s.iloc[-1]) if len(_mv_s) else None)
+    if len(_mv_s) >= 120 and _mv_last is not None:
+        move_pct_rank = round(float((_mv_s <= _mv_last).mean() * 100.0), 1)
+    if len(_mv_s) >= 6:
+        move_d5 = round(float(_mv_s.iloc[-1] - _mv_s.iloc[-6]), 1)
+    if len(_mv_s) >= 21:
+        move_d20 = round(float(_mv_s.iloc[-1] - _mv_s.iloc[-21]), 1)
+
+# ---- P0 新增：美元资金面 (SOFR - IORB, bps) ----
+sofr_val, _, sofr_dt = latest_fred("SOFR")
+iorb_val, _, iorb_dt = latest_fred("IORB")
+sofr_iorb_bp = None
+sofr_iorb_d20 = None
+sofr_iorb_dt = None
+sofr_iorb_med5 = None          # 5 日中位：判档用它，不用单日（季末跳升不构成「美元荒」）
+_s_sofr = _fred_series("SOFR")
+_s_iorb = _fred_series("IORB")
+if _s_sofr is not None and _s_iorb is not None:
+    _si_df = pd.concat([_s_sofr.rename("sofr"), _s_iorb.rename("iorb")], axis=1, sort=False).dropna()
+    if not _si_df.empty:
+        _si_sp = (_si_df["sofr"] - _si_df["iorb"]) * 100.0
+        sofr_iorb_bp = round(float(_si_sp.iloc[-1]), 1)
+        sofr_iorb_dt = _si_sp.index[-1].strftime("%Y-%m-%d")
+        if len(_si_sp) >= 3:
+            sofr_iorb_med5 = round(float(_si_sp.iloc[-5:].median()), 1)
+        if len(_si_sp) >= 21:
+            sofr_iorb_d20 = round(float(_si_sp.iloc[-1] - _si_sp.iloc[-21]), 1)
+
+# ---- P1 精简版新增：看汇做商（黄金 & 港股跨资产指标，不进入美股三层投票）----
+def _series_ma_stats(s: pd.Series | None, cur_price: float | None = None):
+    """均线偏离统计。传 cur_price（实时报价）时用它算偏离，保证「卡片显示的价格」与
+    「算偏离用的价格」是同一个；不传才退回序列最后收盘。"""
+    if s is None or s.empty:
+        return None, None, None, None, None
+    s = s.dropna()
+    if s.empty:
+        return None, None, None, None, None
+    cur = float(cur_price) if cur_price is not None else float(s.iloc[-1])
+    ma20 = float(s.rolling(20).mean().iloc[-1]) if len(s) >= 20 else None
+    ma50 = float(s.rolling(50).mean().iloc[-1]) if len(s) >= 50 else None
+    ma200 = float(s.rolling(200).mean().iloc[-1]) if len(s) >= 200 else None
+    dev20 = round((cur / ma20 - 1.0) * 100.0, 2) if (ma20 and ma20 > 0) else None
+    dev50 = round((cur / ma50 - 1.0) * 100.0, 2) if (ma50 and ma50 > 0) else None
+    dev200 = round((cur / ma200 - 1.0) * 100.0, 2) if (ma200 and ma200 > 0) else None
+    d20_pct = round((cur / float(s.iloc[-21]) - 1.0) * 100.0, 2) if (len(s) >= 21 and float(s.iloc[-21]) > 0) else None
+    return cur, dev20, dev50, dev200, d20_pct
+
+# ---- 看汇做商（黄金 / 港股）的判定常量 ----
+# 黄金「过热」：GLD 相对 200MA 的偏离。注意它是「趋势拉伸」不是「风险」——
+# 单边牛市里可以长期 >15%，所以模块 pill 只把它当 caution（黄），不会把整卡染红。
+GOLD_OVERHEAT_DEV200 = 15.0
+# USDCNH 站上 20MA 的幅度阈值（%）：0.30 太敏感（岸离人民币单日就能 0.2~0.5% 波动），抬到 0.60
+CNH_WEAK_DEV20 = 0.60
+# 港元弱方兑换保证（7.75–7.85 区间）提醒线：贴近 7.85 才提示
+HKD_WEAK_ALERT_LVL = 7.845
+
+# 1) 美元总闸门：优先 DX-Y.NYB，缺失时自动回退 FRED 广义贸易加权美元 DTWEXBGS
+_q_dxy = quotes.get("DX-Y.NYB") or {}
+dxy_px = _q_dxy.get("price")
+dxy_chg = _q_dxy.get("change_pct", 0.0)
+dxy_src = _q_dxy.get("source") if dxy_px is not None else None
+dxy_asof = _q_dxy.get("as_of") if dxy_px is not None else None
+dxy_is_broad = False
+dxy_series = None
+if "DX-Y.NYB" in hist_map and not hist_map["DX-Y.NYB"].empty:
+    dxy_series = hist_map["DX-Y.NYB"].set_index("date")["close"].dropna()
+elif _fred_series("DTWEXBGS") is not None:
+    dxy_series = _fred_series("DTWEXBGS")
+    dxy_px, dxy_chg, dxy_asof = _fred_price_chg_date("DTWEXBGS")
+    dxy_src = "fred"
+    dxy_is_broad = True
+_, dxy_dev20, dxy_dev50, _, dxy_d20_pct = _series_ma_stats(dxy_series, dxy_px)
+
+# 2) 黄金：GLD（支持 50MA / 200MA，无期货换月跳空）
+_q_gld = quotes.get("GLD") or {}
+gld_px = _q_gld.get("price")
+gld_chg = _q_gld.get("change_pct", 0.0)
+gld_src = _q_gld.get("source") if gld_px is not None else None
+gld_asof = _q_gld.get("as_of") if gld_px is not None else None
+gld_series = hist_map["GLD"].set_index("date")["close"].dropna() if ("GLD" in hist_map and not hist_map["GLD"].empty) else None
+_, gld_dev20, gld_dev50, gld_dev200, gld_d20_pct = _series_ma_stats(gld_series, gld_px)
+
+# 3) 离岸人民币：优先 CNH=X，缺失时回退 FRED DEXCHUS
+_q_cnh = quotes.get("CNH=X") or {}
+cnh_px = _q_cnh.get("price")
+cnh_chg = _q_cnh.get("change_pct", 0.0)
+cnh_src = _q_cnh.get("source") if cnh_px is not None else None
+cnh_asof = _q_cnh.get("as_of") if cnh_px is not None else None
+cnh_series = None
+if "CNH=X" in hist_map and not hist_map["CNH=X"].empty:
+    cnh_series = hist_map["CNH=X"].set_index("date")["close"].dropna()
+elif _fred_series("DEXCHUS") is not None:
+    cnh_series = _fred_series("DEXCHUS")
+    cnh_px, cnh_chg, cnh_asof = _fred_price_chg_date("DEXCHUS")
+    cnh_src = "fred"
+_, cnh_dev20, _, _, cnh_d20_pct = _series_ma_stats(cnh_series, cnh_px)
+
+# 4) 港股：^HSI + KWEB/SPY 相对强度
+_q_hsi = quotes.get("^HSI") or {}
+hsi_px = _q_hsi.get("price")
+hsi_chg = _q_hsi.get("change_pct", 0.0)
+_q_kweb = quotes.get("KWEB") or {}
+kweb_px = _q_kweb.get("price")
+kweb_chg = _q_kweb.get("change_pct", 0.0)
+
+kweb_spy_df = None
+kweb_spy_ma20 = None
+kweb_spy_dev20 = None
+kweb_spy_d20_pct = None
+if "KWEB" in hist_map and "SPY" in hist_map:
+    _kw_s = hist_map["KWEB"].set_index("date")["close"]
+    _sp_s = hist_map["SPY"].set_index("date")["close"]
+    kweb_spy_df = (_kw_s / _sp_s).dropna()
+    if not kweb_spy_df.empty:
+        kweb_spy_ma20 = kweb_spy_df.rolling(20).mean()
+        _, kweb_spy_dev20, _, _, kweb_spy_d20_pct = _series_ma_stats(kweb_spy_df)
+
+# 5) 轻量级港元弱方兑换保证提醒（HKD=X >= 7.845 才提示，平时不占空间）
+_q_hkd = quotes.get("HKD=X") or {}
+hkd_px = _q_hkd.get("price")
+hkd_weak_alert = bool(hkd_px is not None and hkd_px >= HKD_WEAK_ALERT_LVL)
 
 curve_d20_bp = _fred_delta_n("T10Y2Y", 20, 100.0)
 
@@ -3595,7 +3555,7 @@ erp_d20_bp = None
 _spx_hist_s = _fred_series("SP500")
 _dgs10_s = _fred_series("DGS10")
 if _spx_hist_s is not None and _dgs10_s is not None and cfg.get("forward_eps", 0) > 0:
-    _erp_df = pd.concat([_spx_hist_s.rename("spx"), _dgs10_s.rename("tnx")], axis=1).dropna()
+    _erp_df = pd.concat([_spx_hist_s.rename("spx"), _dgs10_s.rename("tnx")], axis=1, sort=False).dropna()
     if not _erp_df.empty:
         _erp_s = (100.0 * float(cfg["forward_eps"]) / _erp_df["spx"]) - _erp_df["tnx"]
         if len(_erp_s) >= 6:
@@ -3827,6 +3787,8 @@ level_hy = pct_nudge(
 )
 level_ccc = pct_nudge(grade_high_bad(ccc_bps, "ccc_oas"), ccc_pct_rank)
 level_vix = grade_high_bad(vix_ratio, "vix_ratio")
+level_move = grade_move(move_pct_rank, move_d20)
+level_sofr_iorb = grade_high_bad(sofr_iorb_med5, "sofr_iorb")
 
 level_erp_pct = "unknown" if eps_expired_hard else grade_low_bad(erp_pct, "erp_pct")
 level_real10 = grade_real10(real10_pct_rank, real10_d20)
@@ -3858,12 +3820,37 @@ elif spx_px > cta_sell_lvl:
 else:
     level_cta = "red"
 
-# 事件条（不参与层次判定）
-poly_matched = poly_res.get("matched") or None
-poly_prob = None
-if poly_matched and poly_matched.get("ok") and poly_matched.get("yes_prob") is not None:
-    poly_prob = float(poly_matched["yes_prob"])
-level_shut = grade_high_bad(poly_prob, "shutdown")
+# ---- P1 跨资产状态灯（黄金 / 港股，不参与美股三层投票）----
+# 语义说明：level_gold 是「动作灯」（green=右侧转强可跟、yellow=逆风观望、red=过热禁追），
+# 不是「风险灯」；模块 pill 会把它降级成 caution（见 _fx_pill_level），避免把「金价太强」当成 risk-off。
+if gld_px is None or dxy_dev20 is None:
+    level_gold = "unknown"
+    gold_stage = "数据不足"
+elif gld_dev200 is not None and gld_dev200 >= GOLD_OVERHEAT_DEV200:
+    level_gold = "red"
+    gold_stage = "过热警惕"
+elif dxy_dev20 < 0 and (gld_dev50 is not None and gld_dev50 >= 0):
+    level_gold = "green"
+    gold_stage = "右侧转强"
+else:
+    level_gold = "yellow"
+    gold_stage = "逆风观望"
+
+# 港股：red 需要「人民币显著走弱」或「美国信用压力 + 人民币走弱」共振；
+# 单看美国 HY 破 450（离岸无关的美国信用事件）不再直接判港股红灯。
+if cnh_dev20 is None or kweb_spy_dev20 is None:
+    level_hk = "unknown"
+    hk_stage = "数据不足"
+elif cnh_dev20 >= CNH_WEAK_DEV20 or (level_hy == "red" and cnh_dev20 > 0):
+    level_hk = "red"
+    hk_stage = "离岸失血"
+elif (dxy_dev20 is not None and dxy_dev20 < 0) and cnh_dev20 <= 0 and kweb_spy_dev20 > 0:
+    level_hk = "green"
+    hk_stage = "资金回流"
+else:
+    level_hk = "yellow"
+    hk_stage = "底部蓄势"
+
 
 
 def _fmt(v, unit="", digits=0, sign=False):
@@ -3960,6 +3947,23 @@ items_stress = [
         "level": level_vix,
         "value": _fmt(vix_ratio, "x", 2),
         "note": " · ".join(_vix_note_parts),
+    },
+    {
+        "key": "move",
+        "name": "美债波动率 (MOVE)",
+        "level": level_move,
+        "value": _fmt(move_px, "", 1),
+        "note": " · ".join(
+            [p for p in [
+                _join_deltas(
+                    _fmt_dir(move_d5, "", 1, high_is_bad=True, flat_eps=0.2),
+                    _fmt_dir(move_d20, "", 1, high_is_bad=True, flat_eps=0.2),
+                ),
+                (f"分位 {move_pct_rank:.0f}%" if move_pct_rank is not None else ""),
+                f"黄≥p{TH['move_pct']['warn']:.0f}/+{TH['move_d20']['warn']:.0f} · 红≥p{TH['move_pct']['crit']:.0f}/+{TH['move_d20']['crit']:.0f}",
+                _fmt_mmdd(move_asof) if move_asof else "",
+            ] if p]
+        ) or "等待 ^MOVE 行情（1 年日线算分位）",
     },
 ]
 
@@ -4098,7 +4102,7 @@ layers = {
     "stress": {
         "items": items_stress,
         **summarize_layer(items_stress),
-        "asof": _asof_range(hy_dt, ccc_dt, vix_asof),
+        "asof": _asof_range(hy_dt, ccc_dt, vix_asof, move_asof),
     },
     "valuation": {
         "items": items_valuation,
@@ -4119,7 +4123,6 @@ layers["trend"] = apply_trend_cap(layers["trend"], level_s5, level_cta)
 sig_erp = level_erp_pct
 sig_oas = level_hy
 sig_brd = level_s5
-sig_poly = level_shut
 sig_pe = level_erp_pct
 sig_aaii = level_aaii
 sig_cta = level_cta
@@ -4130,7 +4133,7 @@ unknown_names = [it["name"] for it in (items_stress + items_valuation + items_tr
 
 # ---- 7.3a 跨日状态跃迁检测（读取 state_history.json，按「变化」而非「常亮状态」告警）----
 ITEM_CN_MAP = {
-    "hy": "HY OAS", "ccc": "CCC 利差", "vix": "VIX 结构",
+    "hy": "HY OAS", "ccc": "CCC 利差", "vix": "VIX 结构", "move": "MOVE 债市波动",
     "erp_pct": "ERP 分位", "real10": "10Y 实际利率",
     "breadth": "市场广度", "rsp_spy": "RSP/SPY", "cta": "CTA 距离", "aaii": "AAII 情绪",
 }
@@ -4268,6 +4271,7 @@ _is_broad_stress = (
     (hy_bps is not None and hy_bps >= TH["hy_oas"]["crit"])
     or (hy_d20 is not None and hy_d20 >= TH["hy_d20"]["crit"])
     or (vix_ratio is not None and vix_ratio >= TH["vix_ratio"]["crit"])
+    or (level_move == "red")
 )
 _is_tail_only_stress = (
     _lv_s == "red"
@@ -4357,8 +4361,10 @@ else:
     if _near_cat and _near_cat["kind"] in ("CPI", "非农 NFP") and 0 <= _near_cat["days_left"] <= 1:
         _act_cautions.append(f"距 {_near_cat['label']} 发布仅 {_near_cat['days_left']} 天（美东 08:30），短线网格注意避开数据跳空")
 
-if shutdown_days_left is not None and 0 <= shutdown_days_left <= 3:
-    _act_cautions.append(f"距停摆截止仅 {shutdown_days_left} 天，慎开高杠杆短线期权")
+if sofr_iorb_med5 is not None and sofr_iorb_med5 >= TH["sofr_iorb"]["crit"]:
+    _act_cautions.append(
+        f"SOFR−IORB 5 日中位 {sofr_iorb_med5:+.1f}bp（≥{TH['sofr_iorb']['crit']:.0f}bp），美元资金面偏紧，防跨资产抽水"
+    )
 if _act_cautions:
     act_detail += " ｜ ⚠️ 提示：" + "；".join(_act_cautions) + "。"
 
@@ -4466,14 +4472,14 @@ if spx_px is not None:
         if cta_dist_neutral_pct > 0 else "已站上反转位，多头顺势窗口",
         urg=-3.0,
     )
-if poly_prob is not None:
-    _sh_diff = TH["shutdown"]["crit"] - poly_prob
-    _sh_txt = f"{_sh_diff:+.0f} pp" if _sh_diff >= 0 else f"已超出 {abs(_sh_diff):.0f} pp"
+if move_pct_rank is not None:
+    _mv_diff = TH["move_pct"]["crit"] - move_pct_rank
+    _mv_txt = f"{_mv_diff:+.0f}p" if _mv_diff >= 0 else f"已超出 {abs(_mv_diff):.0f}p"
     _add_row(
-        "停摆概率进红区", f"{poly_prob:.0f}%", f"{TH['shutdown']['crit']:.0f}%",
-        _sh_txt, _tone(_sh_diff, "shutdown"),
-        "破 50% 通常伴随 VIX 脉冲与短端波动",
-        urg=1 - _sh_diff / BUF_BANDS["shutdown"][0],
+        "美债波动率 (MOVE) 进红区", f"分位 {move_pct_rank:.0f}%", f"p{TH['move_pct']['crit']:.0f}",
+        _mv_txt, _tone(_mv_diff, "move_pct"),
+        f"1 年窗口分位破 {TH['move_pct']['crit']:.0f}%（或 Δ20d ≥{TH['move_d20']['crit']:.0f}）代表做市商流动性枯竭，易引发跨资产去杠杆",
+        urg=1 - _mv_diff / BUF_BANDS["move_pct"][0],
     )
 
 # =========================================================
@@ -4644,7 +4650,7 @@ if is_admin and due_items:
         f"🔔 **管理员待更新提醒**：**{'、'.join(due_items)}** 已过本周发布窗口，请点击左侧栏对应直达链接抄入最新数字并同步云端。"
     )
 
-all_errs = mkt["errors"] + fred_res["errors"] + ([poly_res["error"]] if poly_res.get("error") else []) + ([fomc_poly_res["error"]] if fomc_poly_res.get("error") else [])
+all_errs = mkt["errors"] + fred_res["errors"] + ([fomc_poly_res["error"]] if fomc_poly_res.get("error") else [])
 if all_errs:
     with st.expander(f"⚠️ 部分数据接口提示 ({len(all_errs)})", expanded=False):
         for err in all_errs:
@@ -4784,19 +4790,17 @@ for c in _cats:
     )
 _cat_pills_html = f'<div class="mini-prob-row">{"".join(_cat_pills)}</div>'
 
-# 3) 联邦政府停摆
-_days_txt = f"{shutdown_days_left}" if shutdown_days_left is not None else "N/A"
-if shutdown_days_left is not None and shutdown_days_left < 0:
-    _days_txt = "已过"
-_prob_txt = f"{poly_prob:.0f}%" if poly_prob is not None else "灰"
-if poly_matched and poly_matched.get("question"):
-    _poly_q = f'{poly_matched["question"]}'
-    if poly_matched.get("matched_date"):
-        _poly_q += f'（匹配截止 {poly_matched["matched_date"]}）'
-    if not poly_matched.get("ok"):
-        _poly_q += " · 匹配可信度低，已置灰"
-else:
-    _poly_q = "未匹配到与设定截止日相符的合约，概率置灰（不再默认当低风险）"
+# 3) 美元资金面（SOFR − IORB，bps）
+_si_val_txt = f"{sofr_iorb_med5:+.1f}bp" if sofr_iorb_med5 is not None else "N/A"
+_si_col = LEVEL_HEX.get(level_sofr_iorb, "#64748b")
+_si_stage = {"green": "资金充裕", "yellow": "边际收紧", "red": "美元偏荒"}.get(level_sofr_iorb, "等待 FRED")
+_si_detail = (
+    f"SOFR {sofr_val:.2f}% / IORB {iorb_val:.2f}% · 最新 {sofr_iorb_bp:+.1f}bp · 5 日中位 {sofr_iorb_med5:+.1f}bp"
+    + (f" · Δ20d {sofr_iorb_d20:+.1f}bp" if sofr_iorb_d20 is not None else "")
+    + f" · as-of {_fmt_mmdd(sofr_iorb_dt)}"
+    if (sofr_val is not None and iorb_val is not None and sofr_iorb_med5 is not None)
+    else "等待 FRED SOFR / IORB 序列加载"
+)
 
 # 4) 2s10s 收益率曲线 + 2Y 锚 + 陡平驱动形态（熊陡/牛陡/熊平/牛平）
 _cyc_col = LEVEL_HEX.get(curve_state["level"], "#64748b")
@@ -4884,7 +4888,7 @@ else:
     _fomc_chip_sub += " · 盘口灰"
 _fomc_chip_sub = _fomc_chip_sub.replace(" · 含点阵图 SEP", " 含SEP")
 _near_chip_sub = f'{_near["label"]} {_near["date_str"][5:10]}' if _near else "日历待更新"
-_shut_chip_sub = f'概率 {_prob_txt} · 截止 {str(cfg["shutdown_deadline"])[5:10]}'
+_si_chip_sub = f'{_si_stage} · SOFR−IORB'
 _cyc_chip_sub = f'{curve_state["stage"]} · 2Y {_dgs2_txt}'
 
 st.markdown(
@@ -4893,12 +4897,12 @@ st.markdown(
     f'<span class="ec-val">{_fomc_days_txt}d</span><span class="ec-sub">{_fomc_chip_sub}</span></div>'
     f'<div class="ev-chip" style="--c:#3b82f6;"><span class="ec-lbl">催化</span>'
     f'<span class="ec-val">{_near_days}d</span><span class="ec-sub">{_near_chip_sub}</span></div>'
-    f'<div class="ev-chip" style="--c:{LEVEL_HEX.get(level_shut, "#64748b")};"><span class="ec-lbl">停摆</span>'
-    f'<span class="ec-val">{_days_txt}d</span><span class="ec-sub">{_shut_chip_sub}</span></div>'
+    f'<div class="ev-chip" style="--c:{_si_col};"><span class="ec-lbl">资金面</span>'
+    f'<span class="ec-val">{_si_val_txt}</span><span class="ec-sub">{_si_chip_sub}</span></div>'
     f'<div class="ev-chip" style="--c:{_cyc_col};"><span class="ec-lbl">2s10s</span>'
     f'<span class="ec-val">{_cyc_val}</span><span class="ec-sub">{_cyc_chip_sub}</span></div>'
     f'</div>'
-    f'<details class="more-fold"><summary>展开政策路径（点阵 + 2Y + 2s10s）/ 催化 / 停摆（3 张卡）</summary>'
+    f'<details class="more-fold"><summary>展开政策路径（点阵 + 2Y + 2s10s）/ 催化 / 美元资金面（3 张卡）</summary>'
     f'<div class="event-cycle-grid">'
     # Card 1: 政策路径（FOMC 倒计时 + Polymarket 利率定价 + 点阵 + 2Y + 2s10s 合并成一张）
     # 合并理由：点阵直接定价 2Y，2s10s = 10Y − 2Y 正是短端到长端的接口，三者本就是一根链条；
@@ -4933,18 +4937,16 @@ st.markdown(
     f'<div class="ev-q">距最近催化(天)</div></div>'
     f'</div></div>'
 
-    # Card 3: Federal Shutdown
-    f'<div class="event-strip">'
+    # Card 3: USD Funding Liquidity (SOFR - IORB)
+    f'<div class="event-strip" style="border-left-color:{_si_col};">'
     f'<div class="strip-body">'
-    f'<span class="ev-tag">财政事件 · 不参与分层判定</span>'
-    f'<div class="ev-main" style="margin-top:5px;"><b>联邦政府停摆</b> · 截止 {cfg["shutdown_deadline"]}（美东）</div>'
-    f'<div class="ev-q" style="margin-top:2px;">{_poly_q}</div>'
+    f'<span class="ev-tag" style="background:rgba(6,182,212,0.20);color:#67e8f9;">美元资金面 · 不参与分层判定</span>'
+    f'<div class="ev-main" style="margin-top:5px;"><b>SOFR − IORB 利差</b> · <span style="color:{_si_col};font-weight:700;">{_si_stage}</span></div>'
+    f'<div class="ev-q" style="margin-top:2px;">{_si_detail} · 判档用 5 日中位（单日季末跳升不算）：≥{TH["sofr_iorb"]["warn"]:+.0f}bp 转黄、≥{TH["sofr_iorb"]["crit"]:+.0f}bp 转红警惕美元荒</div>'
     f'</div>'
     f'<div class="strip-metrics">'
-    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{LEVEL_HEX[level_shut]};">{_prob_txt}</div>'
-    f'<div class="ev-q">YES 隐含概率</div></div>'
-    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:#f87171;">{_days_txt}</div>'
-    f'<div class="ev-q">距截止天数</div></div>'
+    f'<div class="strip-metric-box"><div class="ev-num mono" style="color:{_si_col};">{_si_val_txt}</div>'
+    f'<div class="ev-q">SOFR − IORB</div></div>'
     f'</div></div>'
 
     f'</div>'
@@ -5442,9 +5444,10 @@ with row2_l:
                 f'<div class="mini-box"><div class="mini-lbl">HY OAS 高收益债利差</div>'
                 f'<div class="mini-num mono" style="color:#f59e0b;">{hy_series.iloc[-1]:.0f} bps</div>'
                 f'<div class="mini-note">归档区间分位 {pct_rank:.0f}%</div></div>'
-                f'<div class="mini-box"><div class="mini-lbl">IG OAS 投资级利差</div>'
+                f'<div class="mini-box"><div class="mini-lbl">IG OAS 投资级利差（科技发债代理）</div>'
                 f'<div class="mini-num mono" style="color:#38bdf8;">{f"{ig_series.iloc[-1]:.0f} bps" if not ig_series.empty else "N/A"}</div>'
-                f'<div class="mini-note">大型蓝筹融资成本</div></div>'
+                f'<div class="mini-note">{"Δ20d " + f"{ig_d20:+.0f}bp" if ig_d20 is not None else "蓝筹融资成本"}'
+                f'{" · 分位 " + f"{ig_pct_rank:.0f}%" if ig_pct_rank is not None else ""}</div></div>'
                 f'<div class="mini-box"><div class="mini-lbl">CCC 尾部垃圾债利差</div>'
                 f'<div class="mini-num mono" style="color:#f87171;">{f"{ccc_oas*100:.0f} bps" if ccc_oas is not None else "N/A"}</div>'
                 f'<div class="mini-note">衰退风险先行金丝雀</div></div>'
@@ -5634,93 +5637,180 @@ with row2_r:
         )
 
 # =========================================================
-# 11. 第三行：模块 4（联邦政府停摆） & 模块 6（AAII 情绪）
+# 11. 第三行：模块 4（看汇做商：黄金与港股跨资产雷达） & 模块 6（AAII 情绪）
 # =========================================================
-row3_l, row3_r = st.columns(2, gap="medium")
+row3_l, row3_r = st.columns([1.22, 1], gap="medium")
 
 with row3_l:
     with st.container(border=True):
-        poly_pill_txt = {
-            "green": "● 低风险",
-            "yellow": "● 博弈升温",
-            "red": "● 高危定价",
-        }.get(sig_poly, "● 未匹配 / 置灰")
+        # 黄金「过热」是动作灯不是风险灯：模块 pill 只把它降为 caution（黄），不把整卡染红
+        _gold_pill_lv = "yellow" if level_gold == "red" else level_gold
+        _fx_worst = worst_of(_gold_pill_lv, level_hk)
+        _fx_pill_txt = f"🥇 {gold_stage}  |  🇭🇰 {hk_stage}"
         st.markdown(
             render_mod_head(
-                "04 / FISCAL & POLICY RISK · LIVE POLYMARKET",
-                "联邦政府停摆监测 (Polymarket 实时隐含概率)",
-                "Gamma API 每 3 分钟自动轮询全球最大预测市场真实盘口",
-                poly_pill_txt,
-                pill_cls(sig_poly),
+                "04 / CROSS-ASSET FX · 看汇做商（不参与美股三层投票）",
+                "美元总闸门与跨资产雷达 (黄金 GLD & 港股/中概 KWEB·HSI)",
+                "信用闸门复用 HY_OAS · 新增 DXY / GLD / CNH / KWEB/SPY · 状态灯独立判定",
+                _fx_pill_txt,
+                pill_cls(_fx_worst),
             ),
             unsafe_allow_html=True,
         )
 
-        if shutdown_days_left is not None:
-            if shutdown_days_left >= 0:
-                cd_val = f"{shutdown_days_left} DAYS"
-                cd_desc = f"距离美国国会拨款法案截止日 <b>{cfg['shutdown_deadline']}</b>"
-            else:
-                cd_val = "EXPIRED"
-                cd_desc = f"设定截止日 <b>{cfg['shutdown_deadline']}</b> 已过 {-shutdown_days_left} 天"
+        _dxy_lbl = "广义美元 (FRED)" if dxy_is_broad else "美元指数 (DXY)"
+        _dxy_col = "#f87171" if (dxy_dev20 is not None and dxy_dev20 > 0) else "#34d399"
+        _gld_col = LEVEL_HEX.get(level_gold, "#64748b")
+        _cnh_col = "#f87171" if (cnh_dev20 is not None and cnh_dev20 > 0) else "#34d399"
+        _kw_col = "#34d399" if (kweb_spy_dev20 is not None and kweb_spy_dev20 > 0) else "#f59e0b"
+
+        st.markdown(
+            f'<div class="mini-grid-4">'
+            f'<div class="mini-box"><div class="mini-lbl">{_dxy_lbl}</div>'
+            f'<div class="mini-num mono" style="color:{_dxy_col};">{f"{dxy_px:.2f}" if dxy_px is not None else "N/A"}</div>'
+            f'<div class="mini-note">20MA {f"{dxy_dev20:+.1f}%" if dxy_dev20 is not None else "N/A"}'
+            f' · 50MA {f"{dxy_dev50:+.1f}%" if dxy_dev50 is not None else "N/A"}</div></div>'
+
+            f'<div class="mini-box"><div class="mini-lbl">🥇 黄金 (GLD)</div>'
+            f'<div class="mini-num mono" style="color:{_gld_col};">{f"${gld_px:.2f}" if gld_px is not None else "N/A"}</div>'
+            f'<div class="mini-note">50MA {f"{gld_dev50:+.1f}%" if gld_dev50 is not None else "N/A"}'
+            f' · 200MA {f"{gld_dev200:+.1f}%" if gld_dev200 is not None else "N/A"}</div></div>'
+
+            f'<div class="mini-box"><div class="mini-lbl">💱 离岸人民币 (CNH)</div>'
+            f'<div class="mini-num mono" style="color:{_cnh_col};">{f"{cnh_px:.4f}" if cnh_px is not None else "N/A"}</div>'
+            f'<div class="mini-note">20MA {f"{cnh_dev20:+.2f}%" if cnh_dev20 is not None else "N/A"}'
+            f' · Δ20d {f"{cnh_d20_pct:+.1f}%" if cnh_d20_pct is not None else "N/A"}</div></div>'
+
+            f'<div class="mini-box"><div class="mini-lbl">🇭🇰 中概/港资 KWEB/SPY</div>'
+            f'<div class="mini-num mono" style="color:{_kw_col};">{f"{kweb_spy_dev20:+.1f}%" if kweb_spy_dev20 is not None else "N/A"}</div>'
+            f'<div class="mini-note">20MA 偏离 · KWEB=在美中概互联网 · HSI {f"{hsi_px:,.0f}" if hsi_px is not None else "N/A"}'
+            f' ({f"{hsi_chg:+.1f}%" if hsi_px is not None else "—"})</div></div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        if hkd_weak_alert:
             st.markdown(
-                f'<div class="countdown-box">'
-                f'<div><div class="cd-lbl">⏳ 联邦拨款倒计时</div><div style="font-size:0.78rem;color:#94a3b8;margin-top:2px;">{cd_desc}</div></div>'
-                f'<div class="cd-num mono">{cd_val}</div>'
+                f'<div class="div-alert" style="margin-top:0;margin-bottom:8px;">'
+                f'<span class="da-tag">港元弱方提示</span>'
+                f'<span>USD/HKD 报 {hkd_px:.4f}（贴近 7.85 弱方兑换保证），金管局存在收水抽流动性风险。</span>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
 
-        _poly_events = poly_res.get("events", []) or []
-        if _poly_events:
-            top_ev = _poly_events[0]
-            st.markdown(
-                f'<div style="font-size:0.80rem;color:#cbd5e1;margin-bottom:10px;">'
-                f'<b>当前最活跃合约</b>：{top_ev["title"]} '
-                f'<span class="mono" style="color:#94a3b8;font-size:0.73rem;">({top_ev["slug"]})</span></div>',
-                unsafe_allow_html=True,
-            )
-            _matched_q = (poly_matched or {}).get("question")
-            for m in top_ev["markets"][:6]:
-                prob = m["yes_prob"]
-                p_col = (
-                    "#ef4444" if prob >= TH["shutdown"]["crit"]
-                    else ("#f59e0b" if prob >= TH["shutdown"]["warn"] else "#10b981")
-                )
-                _mark = (
-                    ' <span style="color:#38bdf8;font-size:0.70rem;">&larr; 用于判定</span>'
-                    if (_matched_q and m["question"] == _matched_q) else ""
-                )
-                st.markdown(
-                    f'<div class="prog-row">'
-                    f'<div class="prog-head"><span>{m["question"]}{_mark}</span>'
-                    f'<span class="mono" style="color:{p_col};font-weight:700;">{prob:.1f}%</span></div>'
-                    f'<div class="prog-track"><div class="prog-fill" style="width:{min(max(prob,0),100):.1f}%;background:{p_col};"></div></div>'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
-        else:
-            st.info("当前未自动检索到高成交量的活跃停摆合约，可在侧边栏手动填入最新 Event Slug。" if is_admin else "当前暂无高成交量的活跃政府停摆合约盘口。")
+        tab_hk, tab_gold, tab_dxy = st.tabs(["🇭🇰 KWEB / SPY 中概相对度", "🥇 GLD vs 50/200MA", "💵 美元指数 DXY"])
 
-        _sh_warn = TH["shutdown"]["warn"]
-        _sh_crit = TH["shutdown"]["crit"]
-        if poly_prob is None:
-            poly_sig_txt = (
-                "未能把停摆合约与设定截止日匹配起来，概率已置灰、不计入任何判定。"
-                "请到侧边栏核对 Event Slug 或截止日 —— 不要把「取不到数」当成「风险为零」。"
+        with tab_hk:
+            if kweb_spy_df is not None and not kweb_spy_df.empty:
+                fig_ks = go.Figure()
+                fig_ks.add_trace(
+                    go.Scatter(
+                        x=kweb_spy_df.index, y=kweb_spy_df.values, name="KWEB / SPY",
+                        line=dict(color="#38bdf8", width=2.1),
+                        fill="tozeroy", fillcolor="rgba(56, 189, 248, 0.10)",
+                    )
+                )
+                if kweb_spy_ma20 is not None:
+                    fig_ks.add_trace(
+                        go.Scatter(
+                            x=kweb_spy_ma20.index, y=kweb_spy_ma20.values, name="20 日均线",
+                            line=dict(color="#94a3b8", width=1.4, dash="dot"),
+                        )
+                    )
+                apply_terminal_chart_style(fig_ks, height=195, y_title="KWEB/SPY")
+                st.plotly_chart(fig_ks, width="stretch")
+            else:
+                st.info("未获取到 KWEB / SPY 历史序列。")
+
+        with tab_gold:
+            if gld_series is not None and not gld_series.empty:
+                fig_gld = go.Figure()
+                fig_gld.add_trace(
+                    go.Scatter(
+                        x=gld_series.index, y=gld_series.values, name="GLD ($)",
+                        line=dict(color="#f59e0b", width=2.1),
+                        fill="tozeroy", fillcolor="rgba(245, 158, 11, 0.10)",
+                    )
+                )
+                if len(gld_series) >= 50:
+                    fig_gld.add_trace(
+                        go.Scatter(
+                            x=gld_series.index, y=gld_series.rolling(50).mean().values, name="50MA",
+                            line=dict(color="#38bdf8", width=1.4, dash="dot"),
+                        )
+                    )
+                if len(gld_series) >= 200:
+                    fig_gld.add_trace(
+                        go.Scatter(
+                            x=gld_series.index, y=gld_series.rolling(200).mean().values, name="200MA",
+                            line=dict(color="#ef4444", width=1.3, dash="dash"),
+                        )
+                    )
+                apply_terminal_chart_style(fig_gld, height=195, y_title="GLD ($)")
+                st.plotly_chart(fig_gld, width="stretch")
+            else:
+                st.info("未获取到 GLD 历史序列。")
+
+        with tab_dxy:
+            if dxy_series is not None and not dxy_series.empty:
+                fig_dxy = go.Figure()
+                fig_dxy.add_trace(
+                    go.Scatter(
+                        x=dxy_series.index, y=dxy_series.values, name=_dxy_lbl,
+                        line=dict(color="#a855f7", width=2.1),
+                        fill="tozeroy", fillcolor="rgba(168, 85, 247, 0.10)",
+                    )
+                )
+                if len(dxy_series) >= 20:
+                    fig_dxy.add_trace(
+                        go.Scatter(
+                            x=dxy_series.index, y=dxy_series.rolling(20).mean().values, name="20MA",
+                            line=dict(color="#94a3b8", width=1.4, dash="dot"),
+                        )
+                    )
+                if len(dxy_series) >= 50:
+                    fig_dxy.add_trace(
+                        go.Scatter(
+                            x=dxy_series.index, y=dxy_series.rolling(50).mean().values, name="50MA",
+                            line=dict(color="#f59e0b", width=1.3, dash="dash"),
+                        )
+                    )
+                apply_terminal_chart_style(fig_dxy, height=195, y_title="USD")
+                st.plotly_chart(fig_dxy, width="stretch")
+            else:
+                st.info("未获取到美元指数历史序列。")
+
+        # 黄金与港股独立信号文案
+        if level_gold == "red":
+            _g_txt = (
+                f"🥇 <b>黄金（过热警惕）</b>：GLD 高于 200MA 达 {gld_dev200:+.1f}%（>{GOLD_OVERHEAT_DEV200:.0f}% 为趋势拉伸，"
+                f"非 risk-off 信号），筹码偏拥挤，禁加杠杆追高。"
             )
-        elif poly_prob >= _sh_crit:
-            poly_sig_txt = f"当前市场定价停摆概率 {poly_prob:.1f}%，短期易引发 VIX 脉冲与政府外包/国防板块承压；注意博弈“预期发酵跌、落地或妥协反弹”的节奏。"
-        elif poly_prob >= _sh_warn:
-            poly_sig_txt = f"当前停摆概率 {poly_prob:.1f}%，处于两党博弈敏感带，消息面容易放大盘中振幅，临近截止日前慎用高杠杆短线期权。"
+        elif level_gold == "green":
+            _g_txt = f"🥇 <b>黄金（右侧转强）</b>：美元跌破 20MA（{dxy_dev20:+.1f}%）且 GLD 站稳 50MA（{gld_dev50:+.1f}%），流动性拐点初现。"
+        elif level_gold == "yellow":
+            _g_txt = f"🥇 <b>黄金（逆风观望）</b>：美元仍在 20MA 上方或金价未稳 50MA，执行「别急」纪律，等美元见顶。"
         else:
-            poly_sig_txt = f"当前停摆概率 {poly_prob:.1f}%，财政停摆尾部风险暂处低位，对大盘核心定价扰动有限。"
+            _g_txt = "🥇 <b>黄金</b>：等待 DXY / GLD 行情加载。"
+
+        if level_hk == "red":
+            if cnh_dev20 >= CNH_WEAK_DEV20:
+                _h_why = f"CNH 站上 20MA 达 {cnh_dev20:+.2f}%（≥{CNH_WEAK_DEV20:.1f}%）"
+            else:
+                _h_why = f"美国信用压力确认且人民币走弱（CNH 20MA {cnh_dev20:+.2f}%）"
+            _h_txt = f"🇭🇰 <b>港股（离岸失血）</b>：{_h_why}，外资抽水期切忌接飞刀。"
+        elif level_hk == "green":
+            _h_txt = f"🇭🇰 <b>港股（资金回流）</b>：美元走弱 + CNH 企稳（{cnh_dev20:+.2f}%）+ KWEB/SPY 站上 20MA（{kweb_spy_dev20:+.1f}%），三重共振可上仓位。"
+        elif level_hk == "yellow":
+            _h_txt = f"🇭🇰 <b>港股（底部蓄势）</b>：汇率或相对强度尚未共振（KWEB/SPY 偏离 20MA {kweb_spy_dev20:+.1f}%），适合小仓位定投吃股息。"
+        else:
+            _h_txt = "🇭🇰 <b>港股</b>：等待 CNH / KWEB 行情加载。"
 
         st.markdown(
             render_trading_box(
-                "真金白银下注的政治风险前瞻指标：停摆会扰动短期财政支出、延迟 CPI/非农等关键宏观数据发布并推升短期波动率，通常在“闹僵期压盘、达成协议时利空出尽”。",
-                poly_sig_txt,
-                sig_poly,
+                "黄金与港股本质是美元信用的镜像：美元强势与美元荒压制两者估值，唯有美元拐头叠加汇率/相对强度站上 20MA，才进入高胜率右侧窗口。",
+                f"{_g_txt}<br>{_h_txt}",
+                _fx_worst,
             ),
             unsafe_allow_html=True,
         )
@@ -5993,9 +6083,9 @@ with st.container(border=True):
 # =========================================================
 footer_cards = [
     ("1. ERP 股债差", "Yahoo 实时 + FactSet EPS", "https://www.factset.com/earningsinsight", "价格 5m / EPS 周五手填"),
-    ("2. 信用利差 OAS", "FRED HY / IG / CCC + Δ20d + z", "https://fred.stlouisfed.org/series/BAMLH0A0HYM2", "T+1 全自动 · 30m 缓存"),
+    ("2. 信用与债波", "FRED HY/IG/CCC + ^MOVE + SOFR−IORB", "https://fred.stlouisfed.org/series/BAMLH0A0HYM2", "T+1 + 实时 · 30m 缓存"),
     ("3. 市场广度", "自算 S5FI/S5TH + RSP/SPY", "https://www.barchart.com/stocks/quotes/$S5FI", "Actions 06:30 · 标 as-of"),
-    ("4. 联邦停摆", "Polymarket Gamma（按截止日匹配）", "https://polymarket.com/predictions/us-government-shutdown", "3m 轮询 · 匹配不到则置灰"),
+    ("4. 看汇做商", "DXY / GLD / CNH / KWEB/SPY / HSI", "https://finance.yahoo.com/quote/DX-Y.NYB", "5m 实时 · 1Y 日线算 200MA"),
     ("5. 远期 P/E", "FactSet / Yardeni", "https://yardeni.com/charts/sp-500-earnings/", "结论锚定 ERP，不单独判贵贱"),
     ("6. AAII 情绪", "AAII Sentiment Survey", "https://www.aaii.com/sentimentsurvey", "周四手填 · 三项求和校验"),
     ("7. CTA 资金流", "高盛触发位 + DBMF + VIX 期限结构", "https://wholesale.banking.societegenerale.com/en/prime-services-indices/", "判定用触发位距离（实时）"),
