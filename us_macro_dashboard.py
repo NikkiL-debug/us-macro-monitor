@@ -1424,6 +1424,45 @@ def make_session(proxies: dict | None) -> requests.Session:
 # =========================================================
 
 
+def _asof_from_rmt(rmt) -> str | None:
+    """把 Yahoo 系的 regularMarketTime 归一成 YYYY-MM-DD。
+
+    为什么要兼容多种类型：v8 Chart 的 meta.regularMarketTime 是 unix 秒；但 yahooquery 在不同
+    版本里会把它换成格式化字符串（如 "2026-12-29 16:00:00"）或 datetime 对象。
+    以前 str(ts)[:10] 会把时间戳前 10 位当日期（"1765…"），改成 int(ts) 又会在字符串上抛 ValueError
+    被 except 吞成 None —— 所以这里一次性把 int / float / str(数字) / 日期字符串 / datetime 全覆盖。
+    """
+    if rmt is None or rmt == "":
+        return None
+    if isinstance(rmt, datetime):
+        return rmt.strftime("%Y-%m-%d")
+    if isinstance(rmt, (int, float)):
+        ts = float(rmt)
+        if ts > 1e11:  # 毫秒级时间戳
+            ts /= 1000.0
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(
+                ZoneInfo("America/New_York")
+            ).strftime("%Y-%m-%d")
+        except Exception:
+            return None
+    s = str(rmt).strip()
+    if re.fullmatch(r"\d{9,13}", s):
+        ts = float(s)
+        if ts > 1e11:
+            ts /= 1000.0
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(
+                ZoneInfo("America/New_York")
+            ).strftime("%Y-%m-%d")
+        except Exception:
+            return None
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    return None
+
+
 def _fetch_yahoo_v8_chart_single(session: requests.Session, sym: str) -> tuple[dict | None, pd.DataFrame | None]:
     """直连 Yahoo v8 Chart 接口（免 crumb 校验，一次拉取实时价 + 1 年日线以支持 200MA，云端极稳）"""
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
@@ -1577,16 +1616,8 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
                     if isinstance(info, dict) and info.get("regularMarketPrice") is not None:
                         px = float(info["regularMarketPrice"])
                         chg_pct = info.get("regularMarketChangePercent")
-                        _yq_asof = None
-                        _rmt = info.get("regularMarketTime")
-                        if _rmt:
-                            # 旧写法 str(_rmt)[:10] 会把 unix 时间戳前 10 位当日期（"1765..."），必须走 fromtimestamp
-                            try:
-                                _yq_asof = datetime.fromtimestamp(
-                                    int(_rmt), tz=timezone.utc
-                                ).astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
-                            except Exception:
-                                _yq_asof = None
+                        # regularMarketTime 可能是 int 时间戳、datetime 或已格式化字符串，统一走 _asof_from_rmt
+                        _yq_asof = _asof_from_rmt(info.get("regularMarketTime"))
                         quotes[sym] = {
                             "price": px,
                             "change_pct": float(chg_pct) * 100 if chg_pct is not None else 0.0,
@@ -2439,6 +2470,10 @@ TH = {
     # 绝对点位 115/130 只留在 TIP 文案里作直觉参考（move_ref），不参与投票。
     "move_pct":    {"warn": 85.0,  "crit": 95.0,  "unit": "分位"},
     "move_d20":    {"warn": 20.0,  "crit": 35.0,  "unit": ""},
+    # 绝对地板（防「低波年份陷阱」）：MOVE 全年 75–95 晃荡时，1 年分位会把 94 判成 p95 红灯，
+    # 但债市毫无流动性危机。所以用绝对点位兜底：<95 直接绿，95–105 最多黄（封顶），≥105 才按分位/Δ 判红。
+    # 注意语义：warn=低波上限、crit=允许打红的绝对下限，不是「high_bad」语义（不走 grade_high_bad）。
+    "move_abs":    {"warn": 95.0,  "crit": 105.0, "unit": ""},
     "move_ref":    {"warn": 115.0, "crit": 130.0, "unit": ""},
     # SOFR−IORB（美元资金面）：warn 从 0.0 抬到 +3.0 —— SOFR 正常比 IORB 低 5~10bp，
     # 「翻正就黄」太粘；且必须用 5 日中位而非单日（季末 3/31、6/30、9/30、12/31 会有
@@ -2477,6 +2512,7 @@ BUF_BANDS = {
     "ccc_oas":     (300.0, 100.0),
     "hy_d20":      (30.0,  10.0),
     "move_pct":    (10.0,  4.0),   # 分位点：>=85 宽、>=91 紧、>=95 触线（与 crit=95 对齐）
+    "move_d20":    (10.0,  5.0),   # Δ20d 点：>=25 宽、>=30 紧、>=35 触线（与 crit=35 对齐）
     "s5fi":        (20.0,  8.0),
     "cta_down":    (3.0,   1.0),   # SPX 高于减仓位的安全跌幅空间 (%)
     "cta_up":      (3.0,   0.0),   # SPX 距上方反转位的距离 (%)
@@ -2517,6 +2553,7 @@ _TIP: dict[str, dict[str, str]] = {
             "衡量国债市场流动性与做市商压力；高利率环境下，跨资产去杠杆常先从债市引爆。<br>"
             f"<span class='tb-k'>判档走「近 1 年分位 + Δ20d」：分位 ≥{TH['move_pct']['warn']:.0f} 或 Δ20d ≥{TH['move_d20']['warn']:.0f} 转黄；"
             f"分位 ≥{TH['move_pct']['crit']:.0f} 或 Δ20d ≥{TH['move_d20']['crit']:.0f} 转红（不写死绝对点位，避免 regime 上移后长期钉黄）<br>"
+            f"绝对地板（防低波年份误报）：点位 &lt;{TH['move_abs']['warn']:.0f} 直接绿、{TH['move_abs']['warn']:.0f}–{TH['move_abs']['crit']:.0f} 最高黄、≥{TH['move_abs']['crit']:.0f} 才按分位/Δ 判红；"
             f"直觉参考：绝对点位 ≥{TH['move_ref']['warn']:.0f} / ≥{TH['move_ref']['crit']:.0f} 约相当于过去两轮紧张区</span>"
         ),
     },
@@ -2657,17 +2694,31 @@ def grade_real10(pct_rank, d20_bp):
     return worst_of(grade_high_bad(pct_rank, "real10"), grade_high_bad(d20_bp, "real10_d20"))
 
 
-def grade_move(pct_rank, d20):
-    """MOVE（美债波动率）：「近 1 年分位 + Δ20d」双条件，与 real10 同一套逻辑。
+def grade_move(pct_rank, d20, move_px=None):
+    """MOVE（美债波动率）：「近 1 年分位 + Δ20d」双条件 + 绝对地板护栏。
 
     为什么不再写死 115/130：MOVE 的中枢随 regime 漂移（2017 年 ~60，2022–25 年 ~100–120），
     固定绝对阈值会在「新常态」里长期钉在黄灯——和当初拒绝把 real10 写死 2.2%/2.5% 是同一个道理。
     分位用抓到的 1 年日线窗口自校准；Δ20d 抓「还没到极端但冲得很快」的脉冲。
-    绝对点位只作展示参考（TH.move_ref），不参与判定。
+
+    但纯分位有「低波年份陷阱」：若全年在 75–95 晃，某天涨到 94 也能触发 1 年 p95 红灯，
+    把信用/压力层和行动条打成「全面防守」，而债市并没有流动性危机。所以再用绝对点位封顶：
+      · move_px < 95            → 直接绿（低波区，分位再高也只是矮子里拔将军）
+      · 95 ≤ move_px < 105      → 最高黄（分位/Δ 判出来的红封顶为黄）
+      · move_px ≥ 105           → 分位/Δ 判什么是什么
+    绝对点位 115/130 只留在 TIP 里作直觉参考（TH.move_ref），不参与判定。
+    move_px 传 None 时退回纯分位口径（仅在没有报价/历史的极端情况）。
     """
     if pct_rank is None and d20 is None:
         return "unknown"
-    return worst_of(grade_high_bad(pct_rank, "move_pct"), grade_high_bad(d20, "move_d20"))
+    lv = worst_of(grade_high_bad(pct_rank, "move_pct"), grade_high_bad(d20, "move_d20"))
+    if move_px is None:
+        return lv
+    if move_px < TH["move_abs"]["warn"]:
+        return "green"
+    if move_px < TH["move_abs"]["crit"]:
+        return "yellow" if lv == "red" else lv
+    return lv
 
 
 def classify_rate_driver(nominal_d20, real_d20, be_d20):
@@ -3371,10 +3422,13 @@ move_asof = _q_move.get("as_of") if move_px is not None else None
 move_d5 = None
 move_d20 = None
 move_pct_rank = None
+move_floor_px = move_px          # 绝对地板护栏用的点位：优先实时报价，没有就用序列最后收盘
 if "^MOVE" in hist_map and not hist_map["^MOVE"].empty:
     _mv_s = hist_map["^MOVE"].set_index("date")["close"].dropna()
     # 分位用「1 年日线窗口」自校准：当前值（优先实时报价）在近 1 年里的相对位置
     _mv_last = float(move_px) if move_px is not None else (float(_mv_s.iloc[-1]) if len(_mv_s) else None)
+    if move_floor_px is None:
+        move_floor_px = _mv_last
     if len(_mv_s) >= 120 and _mv_last is not None:
         move_pct_rank = round(float((_mv_s <= _mv_last).mean() * 100.0), 1)
     if len(_mv_s) >= 6:
@@ -3479,17 +3533,21 @@ _q_kweb = quotes.get("KWEB") or {}
 kweb_px = _q_kweb.get("price")
 kweb_chg = _q_kweb.get("change_pct", 0.0)
 
+_q_spy = quotes.get("SPY") or {}
+spy_px_q = _q_spy.get("price")
 kweb_spy_df = None
 kweb_spy_ma20 = None
 kweb_spy_dev20 = None
 kweb_spy_d20_pct = None
+# 盘中实时对齐：KWEB 与 SPY 都在报价时，用「实时比值」算偏离，跟 GLD/DXY/CNH 同口径
+kweb_spy_cur = (float(kweb_px) / float(spy_px_q)) if (kweb_px is not None and spy_px_q) else None
 if "KWEB" in hist_map and "SPY" in hist_map:
     _kw_s = hist_map["KWEB"].set_index("date")["close"]
     _sp_s = hist_map["SPY"].set_index("date")["close"]
     kweb_spy_df = (_kw_s / _sp_s).dropna()
     if not kweb_spy_df.empty:
         kweb_spy_ma20 = kweb_spy_df.rolling(20).mean()
-        _, kweb_spy_dev20, _, _, kweb_spy_d20_pct = _series_ma_stats(kweb_spy_df)
+        _, kweb_spy_dev20, _, _, kweb_spy_d20_pct = _series_ma_stats(kweb_spy_df, kweb_spy_cur)
 
 # 5) 轻量级港元弱方兑换保证提醒（HKD=X >= 7.845 才提示，平时不占空间）
 _q_hkd = quotes.get("HKD=X") or {}
@@ -3787,7 +3845,7 @@ level_hy = pct_nudge(
 )
 level_ccc = pct_nudge(grade_high_bad(ccc_bps, "ccc_oas"), ccc_pct_rank)
 level_vix = grade_high_bad(vix_ratio, "vix_ratio")
-level_move = grade_move(move_pct_rank, move_d20)
+level_move = grade_move(move_pct_rank, move_d20, move_floor_px)
 level_sofr_iorb = grade_high_bad(sofr_iorb_med5, "sofr_iorb")
 
 level_erp_pct = "unknown" if eps_expired_hard else grade_low_bad(erp_pct, "erp_pct")
@@ -4472,14 +4530,32 @@ if spx_px is not None:
         if cta_dist_neutral_pct > 0 else "已站上反转位，多头顺势窗口",
         urg=-3.0,
     )
-if move_pct_rank is not None:
-    _mv_diff = TH["move_pct"]["crit"] - move_pct_rank
-    _mv_txt = f"{_mv_diff:+.0f}p" if _mv_diff >= 0 else f"已超出 {abs(_mv_diff):.0f}p"
+if move_pct_rank is not None or move_d20 is not None:
+    # 红灯条件是「分位 ≥95 或 Δ20d ≥35」——缓冲表要跟层判定同一个逻辑：
+    # 两条各自算离 red 线的缓冲，取更紧的那条当本行结论（否则 Δ20d 先打红时这里还会显示宽缓冲）。
+    _mv_cands = []
+    if move_pct_rank is not None:
+        _mv_cands.append({
+            "diff": TH["move_pct"]["crit"] - move_pct_rank,
+            "cur": f"分位 {move_pct_rank:.0f}%", "thr": f"p{TH['move_pct']['crit']:.0f}",
+            "band": "move_pct", "unit": "p",
+        })
+    if move_d20 is not None:
+        _mv_cands.append({
+            "diff": TH["move_d20"]["crit"] - move_d20,
+            "cur": f"Δ20d {move_d20:+.1f}", "thr": f"+{TH['move_d20']['crit']:.0f}",
+            "band": "move_d20", "unit": "",
+        })
+    _mv_pick = min(_mv_cands, key=lambda x: x["diff"])
+    _mv_diff = _mv_pick["diff"]
+    _mv_u = _mv_pick["unit"]
+    _mv_txt = f"{_mv_diff:+.0f}{_mv_u}" if _mv_diff >= 0 else f"已超出 {abs(_mv_diff):.0f}{_mv_u}"
+    _mv_cur_txt = " · ".join(c["cur"] for c in _mv_cands)
     _add_row(
-        "美债波动率 (MOVE) 进红区", f"分位 {move_pct_rank:.0f}%", f"p{TH['move_pct']['crit']:.0f}",
-        _mv_txt, _tone(_mv_diff, "move_pct"),
-        f"1 年窗口分位破 {TH['move_pct']['crit']:.0f}%（或 Δ20d ≥{TH['move_d20']['crit']:.0f}）代表做市商流动性枯竭，易引发跨资产去杠杆",
-        urg=1 - _mv_diff / BUF_BANDS["move_pct"][0],
+        "美债波动率 (MOVE) 进红区", _mv_cur_txt, _mv_pick["thr"],
+        _mv_txt, _tone(_mv_diff, _mv_pick["band"]),
+        f"1 年窗口分位破 {TH['move_pct']['crit']:.0f}% 或 Δ20d ≥{TH['move_d20']['crit']:.0f} 任一先到即打红（缓冲取更紧的一条）",
+        urg=1 - _mv_diff / BUF_BANDS[_mv_pick["band"]][0],
     )
 
 # =========================================================

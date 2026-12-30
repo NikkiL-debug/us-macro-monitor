@@ -5,7 +5,8 @@ import io
 import re
 
 import pandas as pd
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 SRC = "us_macro_dashboard.py"
 tree = ast.parse(io.open(SRC, encoding="utf-8").read())
@@ -16,7 +17,7 @@ WANT = {
     "pct_nudge", "grade_real10", "grade_move", "classify_rate_driver", "apply_trend_cap",
     "last_completed_session", "sep_change_bp", "policy_gap_bp",
     "fmt_policy_range", "build_sep_svg",
-    "parse_iso_date", "_next_from_schedule", "_asof_range",
+    "parse_iso_date", "_next_from_schedule", "_asof_range", "_asof_from_rmt",
 }
 
 TH = {
@@ -34,6 +35,7 @@ TH = {
     "aaii": {"warn": 20.0, "crit": 30.0, "unit": "pp", "low": -25.0},
     "move_pct": {"warn": 85.0, "crit": 95.0, "unit": "分位"},
     "move_d20": {"warn": 20.0, "crit": 35.0, "unit": ""},
+    "move_abs": {"warn": 95.0, "crit": 105.0, "unit": ""},
 }
 LEVEL_RANK = {"green": 2, "yellow": 1, "red": 0}
 ERP_PCT_ANCHORS = [
@@ -43,6 +45,7 @@ ERP_PCT_ANCHORS = [
 
 ns = {
     "re": re, "date": date, "datetime": datetime, "timedelta": timedelta, "pd": pd,
+    "timezone": timezone, "ZoneInfo": ZoneInfo,
     "TH": TH, "LEVEL_RANK": LEVEL_RANK,
     "ERP_PCT_ANCHORS": ERP_PCT_ANCHORS,
     "PCT_HIGH_TAG": 85.0,
@@ -250,6 +253,13 @@ for _k in ("real10_d20", "rsp_spy", "hy_oas", "hy_d20", "ccc_oas", "vix_ratio",
            "move_pct", "move_d20"):
     _a, _m = _wc(_k)
     check(f"{_k} warn/crit 与主程序一致", _a, _m)
+check("move_abs 地板与主程序一致",
+      (_ans["_TH"]["move_abs"]["warn"], _ans["_TH"]["move_abs"]["crit"]),
+      (TH["move_abs"]["warn"], TH["move_abs"]["crit"]))
+for _pct, _d20, _px in ((96.0, 0.0, 94.0), (96.0, 0.0, 100.0), (96.0, 0.0, 105.0),
+                        (90.0, 40.0, 90.0), (50.0, 0.0, 110.0), (94.0, 36.0, 104.0)):
+    check(f"auto _grade_move({_pct},{_d20},px={_px}) 一致",
+          _ans["_grade_move"](_pct, _d20, _px), ns["grade_move"](_pct, _d20, _px))
 check("aaii 极冷线一致", _ans["_TH"].get("aaii", {}).get("low"), TH["aaii"].get("low"))
 
 for _pct, _d20 in ((None, None), (85.0, 10.0), (96.0, 10.0), (50.0, 26.0), (None, 45.0)):
@@ -457,6 +467,33 @@ _r = _ma(_s250)
 check("恒定序列除零保护", (_r[1], _r[2], _r[3], _r[4]), (0.0, 0.0, 0.0, 0.0))
 _r2 = _ma(_s250, 110.0)
 check("传实时价 110：dev20 = +10%", (_r2[0], _r2[1]), (110.0, 10.0))
+
+print("\n[26] MOVE 绝对地板（防低波年份把 94 判成 p95 红灯）")
+_gm = ns["grade_move"]
+check("p95 但 px=94 (<95) -> 直接绿", _gm(96.0, 0.0, 94.0), "green")
+check("p95 但 px=94.9 -> 直接绿", _gm(96.0, 0.0, 94.9), "green")
+check("p95 且 px=95.0 (95–105) -> 封顶黄", _gm(96.0, 0.0, 95.0), "yellow")
+check("p95 且 px=100 -> 封顶黄", _gm(96.0, 0.0, 100.0), "yellow")
+check("p95 且 px=104.9 -> 封顶黄", _gm(96.0, 0.0, 104.9), "yellow")
+check("p95 且 px=105 -> 红", _gm(96.0, 0.0, 105.0), "red")
+check("低波 Δ20d +40 且 px=90 -> 绿", _gm(90.0, 40.0, 90.0), "green")
+check("分位 50/Δ0 且 px=110 -> 绿", _gm(50.0, 0.0, 110.0), "green")
+check("px 缺失 -> 退回纯分位口径（96 -> red）", _gm(96.0, 0.0, None), "red")
+check("px 缺失 + 低分位 -> green", _gm(50.0, 0.0, None), "green")
+
+print("\n[27] _asof_from_rmt：regularMarketTime 的五种形态")
+_af = ns["_asof_from_rmt"]
+_ts = int(datetime(2026, 12, 29, 21, 0, tzinfo=timezone.utc).timestamp())   # 美东 16:00
+check("int 秒时间戳 -> 美东 12-29", _af(_ts), "2026-12-29")
+check("float 毫秒时间戳 -> 12-29", _af(_ts * 1000.0), "2026-12-29")
+check("数字字符串 -> 12-29", _af(str(_ts)), "2026-12-29")
+check("yahooquery 格式化字符串 -> 12-29", _af("2026-12-29 16:00:00"), "2026-12-29")
+check("ISO 带时区 -> 12-29", _af("2026-12-29T16:00:00-05:00"), "2026-12-29")
+check("datetime 对象 -> 12-29", _af(datetime(2026, 12, 29, 16, 0)), "2026-12-29")
+check("UTC 跨年 2026-01-01 02:00 -> 美东 2025-12-31", _af(int(datetime(2026, 1, 1, 2, 0, tzinfo=timezone.utc).timestamp())), "2025-12-31")
+check("None -> None", _af(None), None)
+check("空串 -> None", _af(""), None)
+check("垃圾串 -> None", _af("N/A"), None)
 
 print("\n" + "=" * 52)
 if fails:

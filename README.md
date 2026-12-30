@@ -35,8 +35,15 @@
 - `auto_update_breadth.py`：`Ticker` 加 `^MOVE`、窗口改 1 年、`_TH` 加 `move_pct/move_d20`、`_grade_move` 与主程序同口径；
   快照 `stress` 层与 `items` 补 `move`（否则页面 stress=worst(hy,ccc,vix,move) 与快照 worst(hy,ccc,vix) 不同定义、且 MOVE 跃迁永远抓不到）。
 - `selftest_signal_logic.py`：删掉停摆相关的 [6][7] 段与 `shutdown` 阈值，新增 [23] MOVE 分位/Δ20d、[24] 阈值口径、[25] `_series_ma_stats` 边界；
-  漂移守卫（[14]）扩到 `move_pct/move_d20` 与 `_grade_move`。当前 **205 条断言全绿**。
+  漂移守卫（[14]）扩到 `move_pct/move_d20` 与 `_grade_move`。当时 205 条全绿（v3.1.1 后为 232 条）。
 - `macro_config.json` 删除残留的 `poly_slug` / `shutdown_deadline`。
+
+**v3.1.1 修订（2026-12-30）：补 4 个隐患 / 细节**
+- **MOVE 加绝对地板护栏**（防「低波年份陷阱」）：纯 1 年分位在全年 75–95 的平稳市场里，某天涨到 94 也会被判 p95 红并连带 `_is_broad_stress` 把行动条切成「全面压力确认」。现在 `grade_move(pct, d20, px)` 再套 `TH.move_abs = 95/105`：**px<95 直接绿；95–105 最高封顶黄；≥105 才按分位/Δ 判红**；px 缺失才退回纯分位口径。`auto_update_breadth.py` 的 `_grade_move` 同口径同步。
+- **`_asof_from_rmt()`**：v8 的 `regularMarketTime` 是 unix 秒，但 yahooquery 在不同版本里可能给格式化字符串（`"2026-12-29 16:00:00"`）或 datetime 对象——`str(ts)[:10]` 与 `int(ts)` 都只覆盖一种。现在 int/float/数字串/日期串/datetime 全覆盖（毫秒时间戳自动 ÷1000，按美东时区落日期）。
+- **MOVE 缓冲表行与层判定同源**：以前只算 `move_pct` 缓冲，若 Δ20d≥35 先打红，这一行还会显示宽缓冲。改为同时算「分位」和「Δ20d」两条缓冲、取更紧的一条（新增 `BUF_BANDS["move_d20"]=(10,5)`），当前值栏两条并列。
+- **KWEB/SPY 盘中实时对齐**：`_series_ma_stats(kweb_spy_df, kweb_spy_cur)`，盘中用 `KWEB 现价 / SPY 现价` 算偏离 20MA，与 GLD/DXY/CNH 同口径。
+- `selftest` 扩到 **232 条**（新增 [26] 地板边界 10 条、[27] as_of 五形态 10 条、漂移守卫补 `move_abs` 与 `_grade_move(px)` 6 条）。
 
 ## v3 变更（2026-12）
 

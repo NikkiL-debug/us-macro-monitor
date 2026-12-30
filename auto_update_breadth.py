@@ -449,6 +449,8 @@ _TH = {
     # MOVE：与主程序 grade_move 同口径（1 年窗口分位 + Δ20d，不写死绝对点位）
     "move_pct":   {"warn": 85.0,   "crit": 95.0},
     "move_d20":   {"warn": 20.0,   "crit": 35.0},
+    # 绝对地板：<95 直接绿、95–105 最高黄、≥105 才按分位/Δ 判红（防低波年份把 94 判成 p95 红灯）
+    "move_abs":   {"warn": 95.0,   "crit": 105.0},
     "aaii":       {"warn": 20.0,   "crit": 30.0, "low": -25.0},
 }
 _ERP_ANCHORS = [
@@ -499,11 +501,18 @@ def _grade_real10(pct_rank, d20_bp):
     return _worst(_grade_hi(pct_rank, "real10"), _grade_hi(d20_bp, "real10_d20"))
 
 
-def _grade_move(pct_rank, d20):
-    """与主程序 grade_move 同口径：1 年窗口分位与 Δ20d 取更差档。"""
+def _grade_move(pct_rank, d20, move_px=None):
+    """与主程序 grade_move 同口径：1 年窗口分位 / Δ20d 取更差档，再套绝对地板护栏。"""
     if pct_rank is None and d20 is None:
         return "unknown"
-    return _worst(_grade_hi(pct_rank, "move_pct"), _grade_hi(d20, "move_d20"))
+    lv = _worst(_grade_hi(pct_rank, "move_pct"), _grade_hi(d20, "move_d20"))
+    if move_px is None:
+        return lv
+    if move_px < _TH["move_abs"]["warn"]:
+        return "green"
+    if move_px < _TH["move_abs"]["crit"]:
+        return "yellow" if lv == "red" else lv
+    return lv
 
 
 def _trend_cap(lv_brd, lv_rsp, lv_cta, lv_aaii):
@@ -724,6 +733,7 @@ def update_state_history() -> dict | None:
     # MOVE：1 年日线窗口的分位 + Δ20d（与主程序 grade_move 同口径；窗口必须同为 1 年）
     move_pct_rank = None
     move_d20 = None
+    move_last_px = None
     try:
         tq_kw = {"timeout": 15}
         if proxies:
@@ -757,6 +767,7 @@ def update_state_history() -> dict | None:
             move_sub = h[h["symbol"] == "^MOVE"].dropna(subset=["close"]).sort_values("date").set_index("date")["close"]
             if len(move_sub) >= 120:
                 _mv_last = float(move_sub.iloc[-1])
+                move_last_px = _mv_last
                 move_pct_rank = round(float((move_sub <= _mv_last).mean() * 100.0), 1)
                 if len(move_sub) >= 21:
                     move_d20 = round(_mv_last - float(move_sub.iloc[-21]), 1)
@@ -792,7 +803,7 @@ def update_state_history() -> dict | None:
     lv_hy = _nudge(_worst(_grade_hi(hy_bps, "hy_oas"), _grade_hi(hy_d20, "hy_d20")), hy_pct)
     lv_ccc = _nudge(_grade_hi(ccc_bps, "ccc_oas"), ccc_pct)
     lv_vix = _grade_hi(vix_ratio, "vix_ratio")
-    lv_move = _grade_move(move_pct_rank, move_d20)
+    lv_move = _grade_move(move_pct_rank, move_d20, move_last_px)
     lv_erp_pct = _grade_lo(erp_p, "erp_pct")
     lv_real10 = _grade_real10(real10_pct, real10_d20)
     lv_brd = _worst(_grade_lo(s5fi, "s5fi"), _grade_lo(s5th, "s5th"))
