@@ -33,7 +33,7 @@ jobs:
       - name: Install minimal dependencies
         run: |
           pip install --upgrade pip
-          pip install pandas requests yahooquery
+          pip install pandas requests "yahooquery>=2.4.1,<3.0.0"
 
       - name: Run S&P 500 breadth & FRED archiver
         env:

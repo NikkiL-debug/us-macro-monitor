@@ -11,7 +11,13 @@ from pathlib import Path
 
 import pandas as pd
 import requests
-from yahooquery import Ticker
+try:
+    from yahooquery import Ticker
+except Exception as _yq_exc:  # 依赖装错版本（如 yahooquery 3.x 无 Ticker）时给出明确报错而不是裸 ImportError
+    Ticker = None
+    _YQ_IMPORT_ERR = repr(_yq_exc)
+else:
+    _YQ_IMPORT_ERR = ""
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "macro_config.json"
@@ -157,6 +163,8 @@ def fetch_sp500_tickers(proxies: dict | None) -> list[str]:
 
 
 def _fetch_chunk_history(chunk: list[str], proxies: dict | None) -> pd.DataFrame:
+    if Ticker is None:
+        raise RuntimeError(f"yahooquery 不可用（{_YQ_IMPORT_ERR}）：请把依赖锁在 yahooquery<3（3.x 已无 Ticker）")
     kwargs = {"timeout": 25}
     if proxies:
         kwargs["proxies"] = proxies

@@ -17,7 +17,13 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
-from yahooquery import Ticker
+try:
+    from yahooquery import Ticker
+except Exception as _yq_exc:  # 例如 yahooquery 3.x 重写后不再导出 Ticker；第 2 层只是兜底，不能让整站起不来
+    Ticker = None
+    _YQ_IMPORT_ERR = repr(_yq_exc)
+else:
+    _YQ_IMPORT_ERR = ""
 
 # =========================================================
 # 1. 基础配置与路径
@@ -1601,7 +1607,9 @@ def fetch_yahoo_market_data(proxy_enabled: bool, proxy_url: str) -> dict:
 
     # 第 2 层：对未拿到的标的，回退 yahooquery
     missing_syms = [s for s in symbols if s not in quotes or s not in history_map]
-    if missing_syms:
+    if missing_syms and Ticker is None:
+        errors.append(f"yahooquery 兜底不可用（{_YQ_IMPORT_ERR}），已跳过第 2 层；请确认依赖锁在 yahooquery<3")
+    if missing_syms and Ticker is not None:
         try:
             tq_kwargs = {"timeout": 10}
             if proxies:

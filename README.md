@@ -6,6 +6,13 @@
 - **GitHub 云端持久化同步**：在网页保存 3 组周度数据（AAII / FactSet EPS / 高盛 CTA）时自动写回 GitHub 仓库，容器休眠重启不丢数据，所有访客刷新即同步
 - **GitHub Actions 云端定时任务**：每周二至周六北京时间 06:30 自动自算标普 500 50/200 日线广度，并同步永久归档 FRED 信用利差 CSV
 
+## 2026-12-30 线上 ImportError 事故（yahooquery 3.x 破坏性升级）
+
+- **现象**：部署页整页红，`ImportError` 顶在 `from yahooquery import Ticker`。
+- **根因**：PyPI 当天 02:52 UTC 发布 **yahooquery 3.8.1**——完整重写，公开 API 变成 `Client / AsyncClient / HistoryResult …`，**不再导出 `Ticker`**；而 `requirements.txt` 写的是 `yahooquery>=2.3.7`（无上界），Streamlit Cloud 重建依赖时解析到 3.x 直接导入失败。`.github/workflows/daily_update.yml` 里 `pip install pandas requests yahooquery` 也没锁，同样会挂。
+- **修复**：两处都锁 `yahooquery>=2.4.1,<3.0.0`；`us_macro_dashboard.py` / `auto_update_breadth.py` 的导入改 `try/except`——第 2 层 yahooquery 兜底只是「v8 Chart 失败时」的备胎，挂掉只降级不炸站，并在 errors 里给出明确提示。
+- **教训**：所有第三方依赖都要写上下界，尤其是会随 `>=` 被动大版本升级的爬虫类库。
+
 ## v3.1 变更（2026-12-29）—— 看债做股 / 看汇做商
 
 **新增「看汇做商」卡（模块 04，独立状态灯，不参与美股三层投票）**

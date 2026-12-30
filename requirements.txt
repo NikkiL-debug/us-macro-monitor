@@ -2,4 +2,6 @@ streamlit>=1.51.0
 pandas>=2.0.0
 plotly>=5.20.0
 requests>=2.31.0
-yahooquery>=2.3.7
+# 锁 <3：yahooquery 3.x（2026-12-30 上线）是重写版，不再导出 Ticker（新 API 是 Client/AsyncClient），
+# 本项目用的是 2.x 的 Ticker API。不锁的话云端重启重建依赖时会直接 ImportError。
+yahooquery>=2.4.1,<3.0.0
