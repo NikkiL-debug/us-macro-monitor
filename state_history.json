@@ -289,5 +289,23 @@
       "cta": "yellow",
       "aaii": "green"
     }
+  },
+  {
+    "date": "2026-12-31",
+    "stress": "red",
+    "valuation": "red",
+    "trend": "red",
+    "items": {
+      "hy": "yellow",
+      "ccc": "red",
+      "vix": "green",
+      "move": "yellow",
+      "erp_pct": "red",
+      "real10": "red",
+      "breadth": "red",
+      "rsp_spy": "green",
+      "cta": "yellow",
+      "aaii": "green"
+    }
   }
 ]
